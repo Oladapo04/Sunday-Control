@@ -1,0 +1,3 @@
+# Needed to run from source, and to build the Windows app.
+# Running the .pyw straight from Python also works without it (it then opens in a browser app window).
+PySide6>=6.6

@@ -1,0 +1,8 @@
+# Changelog
+
+## 1.0.0
+- First public release as a standalone Windows app with its own built-in browser engine (no Edge, Chrome or internet needed).
+- Scripture, service timer, ProPresenter link, slides, song lyrics, camera and sound input, quotes, sermon transcription, media library, phone remote.
+- Fixed "too many values to unpack" when a Bible reference was written in a longer form.
+- The app no longer shuts itself down after a quiet spell or after the computer sleeps.
+- Settings now live in `%APPDATA%\Sunday Control` (older settings are copied across on first start).

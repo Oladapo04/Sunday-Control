@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+build/work/
+dist/
+*.spec
+sunday_control_main.py
+.venv/
+venv/

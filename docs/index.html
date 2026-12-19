@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sunday Control - church service control that works offline</title>
+<meta name="description" content="Free Windows app for church media teams: scripture, lyrics, slides, timers and sermon transcription. Works offline, alongside ProPresenter.">
+<style>
+:root{--bg:#0b0d14;--card:#141826;--line:#232a40;--txt:#e9ecf5;--mut:#9aa3bd;--acc:#8b5cf6;--acc2:#6d3be0}
+*{box-sizing:border-box}html{scroll-behavior:smooth}
+body{margin:0;background:var(--bg);color:var(--txt);font:17px/1.6 "Segoe UI",system-ui,-apple-system,Arial,sans-serif}
+a{color:#b9a4ff}
+.wrap{max-width:1040px;margin:0 auto;padding:0 22px}
+nav{display:flex;align-items:center;gap:22px;padding:18px 0}
+nav .logo{display:flex;align-items:center;gap:10px;font-weight:700;font-size:19px;color:var(--txt);text-decoration:none}
+nav .logo i{width:30px;height:30px;border-radius:9px;background:var(--acc);display:grid;place-items:center;font-style:normal;font-size:18px}
+nav .sp{flex:1}nav a.l{color:var(--mut);text-decoration:none;font-size:15px}nav a.l:hover{color:var(--txt)}
+.hero{padding:44px 0 26px;text-align:center}
+.hero h1{font-size:clamp(34px,6vw,58px);line-height:1.08;margin:0 0 16px;letter-spacing:-.02em}
+.hero p.s{font-size:clamp(18px,2.4vw,22px);color:var(--mut);max-width:680px;margin:0 auto 28px}
+.btn{display:inline-block;background:linear-gradient(180deg,var(--acc),var(--acc2));color:#fff;text-decoration:none;font-weight:600;padding:15px 30px;border-radius:14px;font-size:18px;box-shadow:0 8px 30px #6d3be055}
+.btn:hover{filter:brightness(1.1)}
+.btn2{display:inline-block;margin-left:10px;padding:14px 22px;border-radius:14px;border:1px solid var(--line);color:var(--txt);text-decoration:none;font-size:16px}
+.btn2:hover{border-color:var(--acc)}
+.small{color:var(--mut);font-size:14px;margin-top:14px}
+.shot{margin:34px auto 0;border-radius:16px;border:1px solid var(--line);box-shadow:0 30px 80px #0009;max-width:100%;display:block}
+section{padding:54px 0}
+h2{font-size:30px;margin:0 0 6px;letter-spacing:-.01em}.lead{color:var(--mut);margin:0 0 28px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:16px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:20px}
+.card b{display:block;font-size:18px;margin-bottom:4px}.card span{color:var(--mut);font-size:15.5px}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:26px;align-items:center}
+@media(max-width:760px){.two{grid-template-columns:1fr}.btn2{margin:12px 0 0}nav a.l{display:none}nav a#ghlink{display:inline}}
+img,.card,details{max-width:100%}body{overflow-x:hidden}
+.two img{width:100%;border-radius:14px;border:1px solid var(--line)}
+ol.steps{counter-reset:s;list-style:none;padding:0;margin:0;display:grid;gap:14px}
+ol.steps li{counter-increment:s;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px 18px 16px 62px;position:relative}
+ol.steps li:before{content:counter(s);position:absolute;left:16px;top:14px;width:32px;height:32px;border-radius:50%;background:var(--acc);display:grid;place-items:center;font-weight:700}
+details{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px 18px;margin-bottom:10px}
+summary{cursor:pointer;font-weight:600}details p{color:var(--mut);margin:10px 0 0}
+footer{border-top:1px solid var(--line);padding:30px 0 50px;color:var(--mut);font-size:14px;text-align:center}
+code{background:#0f1322;border:1px solid var(--line);padding:1px 6px;border-radius:6px;font-size:.92em}
+</style></head><body>
+<div class="wrap">
+<nav><a class="logo" href="#"><i>&#10013;</i>Sunday Control</a><span class="sp"></span><a class="l" href="#features">Features</a><a class="l" href="#start">Get started</a><a class="l" href="#faq">Help</a><a class="l" id="ghlink" href="#">GitHub</a></nav>
+<header class="hero">
+<h1>Run Sunday's screens<br>without the stress.</h1>
+<p class="s">A free Windows app for church media teams. Scripture, lyrics, slides, timers and sermon quotes, in its own window, <b>with no internet needed</b>. Works alongside ProPresenter.</p>
+<a class="btn" id="dl" href="#">Download for Windows</a><a class="btn2" id="rel" href="#">All versions</a>
+<div class="small" id="ver">Windows 10 or 11, 64-bit &middot; free &middot; open source</div>
+<img class="shot" src="img/lyrics.jpg" alt="Sunday Control showing song lyrics, with a live preview of the output screen">
+</header>
+
+<section id="features"><h2>Everything the media desk needs</h2><p class="lead">One window, one place, ready for the service.</p>
+<div class="grid">
+<div class="card"><b>Scripture</b><span>Type "heb 11:6" and it is on the screen. Several Bible versions and word search. You load the versions your church is licensed for.</span></div>
+<div class="card"><b>Song lyrics</b><span>Songs split into slides, a play order, and a set list that moves on to the next song by itself.</span></div>
+<div class="card"><b>Slides</b><span>Quick editable slides with a heading and body, each with its own font and colour.</span></div>
+<div class="card"><b>Service timer</b><span>An order of service with a countdown per item and a stage-monitor timer screen.</span></div>
+<div class="card"><b>ProPresenter link</b><span>Send scripture, quotes and cues to ProPresenter, or use Sunday Control's own output.</span></div>
+<div class="card"><b>Camera and sound</b><span>Put a camera or microphone on the output screen.</span></div>
+<div class="card"><b>Phone remote</b><span>Step through slides from a phone on the same Wi-Fi.</span></div>
+<div class="card"><b>Private by design</b><span>Everything stays on your computer. Nothing is uploaded unless you turn on the optional Claude notes yourself.</span></div>
+</div></section>
+
+<section><div class="two"><div><h2>Sermon quotes, ready to show</h2><p class="lead" style="margin-bottom:12px">Live transcription runs on your own PC with whisper.cpp. Quotable lines are flagged as the message goes on, and one click puts a quote on the screen.</p><p style="color:var(--mut);margin:0">Add your own Claude key if you want a summary note. Without it, everything still works.</p></div><img src="img/sermon.jpg" alt="The Sermon tab"></div></section>
+
+<section id="start"><h2>Get started in five minutes</h2><p class="lead">No account, no internet connection required after the download.</p>
+<ol class="steps">
+<li><b>Download and install.</b> Run <code>Sunday_Control_Setup.exe</code>. If Windows says "protected your PC", click <i>More info</i> then <i>Run anyway</i> (the app is not code-signed yet).</li>
+<li><b>Load a Bible file.</b> Settings, then Bible (a .json or .sqlite file). The free KJV from scrollmapper/bible_databases works, or use any version you are licensed for.</li>
+<li><b>Open the output screen.</b> Click <i>Output</i>, drag the window to the projector, and double-click it for full screen.</li>
+<li><b>Optional:</b> connect ProPresenter on its tab, or click <i>Phone</i> and open the address it shows on your phone to control it from there.</li>
+</ol></section>
+
+<section id="faq"><h2>Help</h2><p class="lead">The common questions.</p>
+<details><summary>Does it really work without the internet?</summary><p>Yes. The app carries its own browser engine and runs a small server on your own computer. Only the optional Claude notes need internet.</p></details>
+<details><summary>Why does Windows warn me about an unknown publisher?</summary><p>Code-signing certificates cost money and this project does not have one yet. The warning is normal for new free apps. Checksums are published with each release so you can verify the download.</p></details>
+<details><summary>The window is blank or glitchy.</summary><p>Start <b>Sunday Control (safe graphics)</b> from the Start menu.</p></details>
+<details><summary>The microphone or camera is not found.</summary><p>In Windows Settings, Privacy, allow desktop apps to use the microphone and camera.</p></details>
+<details><summary>How do I get sermon transcription working?</summary><p>Download whisper.cpp and a model file (for example <code>ggml-large-v3-turbo.bin</code>), then open Sermon, Setup, and choose <i>Find them for me</i>.</p></details>
+<details><summary>Where is my data kept?</summary><p>In <code>%APPDATA%\Sunday Control</code>. Copy that folder to move to another computer.</p></details>
+</section>
+</div>
+<footer><div class="wrap">Sunday Control &middot; free and open source (MIT) &middot; not affiliated with ProPresenter / Renewed Vision &middot; <a id="issues" href="#">Report a problem</a></div></footer>
+<script>
+// Works out the GitHub address from this page's own address (owner.github.io/repo), so nothing needs editing.
+(function(){
+  var h=location.hostname,m=h.match(/^(.+)\.github\.io$/),repo=location.pathname.split('/').filter(Boolean)[0];
+  if(!m||!repo)return;
+  var base='https://github.com/'+m[1]+'/'+repo;
+  function set(id,url){var e=document.getElementById(id);if(e)e.href=url}
+  set('dl',base+'/releases/latest');set('rel',base+'/releases');set('ghlink',base);set('issues',base+'/issues');
+  try{
+    fetch('https://api.github.com/repos/'+m[1]+'/'+repo+'/releases/latest').then(function(r){return r.ok?r.json():null}).then(function(j){
+      if(!j)return;
+      var a=(j.assets||[]).filter(function(x){return /Setup\.exe$/i.test(x.name)})[0];
+      if(a)set('dl',a.browser_download_url);
+      document.getElementById('ver').textContent='Version '+String(j.tag_name||'').replace(/^v/,'')+' \u00b7 Windows 10 or 11, 64-bit \u00b7 free \u00b7 open source';
+    }).catch(function(){});
+  }catch(e){}
+})();
+</script>
+</body></html>
