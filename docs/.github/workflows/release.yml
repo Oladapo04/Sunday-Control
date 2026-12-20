@@ -1,0 +1,110 @@
+name: Build the Windows app
+# Publishing a version: git tag v1.0.0 && git push origin v1.0.0
+# (or run this by hand from the Actions tab to get a test build)
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install the build tools
+        run: python -m pip install --upgrade pip && python -m pip install -r requirements.txt pyinstaller
+
+      - name: The version in the code matches the tag
+        if: github.ref_type == 'tag'
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}".TrimStart("v")
+          $line = Select-String -Path src/sunday_control.pyw -Pattern '^APP_VERSION = "(.+)"' | Select-Object -First 1
+          $code = $line.Matches[0].Groups[1].Value
+          if ($tag -ne $code) { Write-Error "Tag is $tag but APP_VERSION in src/sunday_control.pyw is $code. Change one so they match."; exit 1 }
+          "APP_VERSION=$code" >> $env:GITHUB_ENV
+
+      - name: Build the app
+        run: python build/build.py
+
+      # The window's browser engine cannot play H.264 (.mp4) video, so the app converts videos to WebM with ffmpeg.
+      # If this step fails the app is still built; it then tells people the converter is missing.
+      - name: Add the video converter (ffmpeg, LGPL build)
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $url = "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-lgpl.zip"
+          Invoke-WebRequest $url -OutFile ffmpeg.zip
+          Expand-Archive ffmpeg.zip -DestinationPath ffmpeg_tmp
+          $src = Get-ChildItem ffmpeg_tmp -Directory | Select-Object -First 1
+          $dst = "dist\Sunday_Control\ffmpeg"
+          New-Item -ItemType Directory -Force $dst | Out-Null
+          Copy-Item "$($src.FullName)\bin\ffmpeg.exe" $dst
+          Get-ChildItem $src.FullName -Filter "LICENSE*" | Copy-Item -Destination $dst
+          # prove it can really make a WebM before shipping it
+          & "$dst\ffmpeg.exe" -y -loglevel error -f lavfi -i "testsrc=d=1:s=320x180:r=15" -c:v libvpx-vp9 -deadline realtime test.webm
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path test.webm)) {
+            Remove-Item -Recurse -Force $dst
+            Write-Warning "ffmpeg could not make a WebM video, so it was left out."
+            exit 1
+          }
+          Write-Host "ffmpeg added: $((Get-Item "$dst\ffmpeg.exe").Length / 1MB) MB"
+
+      - name: Check the built-in browser engine was packed
+        shell: pwsh
+        run: |
+          $env:SUNDAY_SELFTEST_OUT = "$PWD\selftest.txt"
+          Start-Process dist\Sunday_Control\Sunday_Control.exe -ArgumentList "--selftest" -Wait
+          $r = (Get-Content selftest.txt -Raw).Trim()
+          Write-Host "Self-test: $r"
+          if ($r -ne "OK") { exit 1 }
+
+      - name: Check the app starts and answers
+        shell: pwsh
+        run: |
+          $env:SUNDAY_PORT = "47890"
+          $env:SUNDAY_NO_BROWSER = "1"
+          $p = Start-Process dist\Sunday_Control\Sunday_Control.exe -PassThru
+          $ok = $false
+          for ($i = 0; $i -lt 40 -and -not $ok; $i++) {
+            Start-Sleep -Milliseconds 750
+            try { $ok = (Invoke-WebRequest -UseBasicParsing http://127.0.0.1:47890/__sunday).Content -eq "sunday-control" } catch {}
+          }
+          Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+          if (-not $ok) { Write-Error "The app did not start."; exit 1 }
+
+      - name: Make the installer and the portable zip
+        shell: pwsh
+        run: |
+          if (-not $env:APP_VERSION) { $env:APP_VERSION = "0.0.0-dev" }
+          choco install innosetup --no-progress -y
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "/DAppVersion=$env:APP_VERSION" installer\sunday_control.iss
+          Compress-Archive -Path dist\Sunday_Control -DestinationPath dist\Sunday_Control_Portable.zip
+          Get-FileHash dist\Sunday_Control_Setup.exe, dist\Sunday_Control_Portable.zip -Algorithm SHA256 |
+            ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path $_.Path -Leaf)" } | Set-Content dist\SHA256SUMS.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Sunday_Control_Windows
+          path: |
+            dist/Sunday_Control_Setup.exe
+            dist/Sunday_Control_Portable.zip
+            dist/SHA256SUMS.txt
+
+      - name: Publish the release
+        if: github.ref_type == 'tag'
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            dist/Sunday_Control_Setup.exe
+            dist/Sunday_Control_Portable.zip
+            dist/SHA256SUMS.txt
