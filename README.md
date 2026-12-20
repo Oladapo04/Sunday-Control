@@ -80,8 +80,20 @@ The build checks that the built-in browser engine is packed and that the app sta
 
 The download website is the `docs/` folder: in the repository's **Settings → Pages**, choose *Deploy from a branch*, branch `main`, folder `/docs`.
 
+## Privacy
+
+Sunday Control collects nothing and has no analytics or update checks. Your data stays in `%APPDATA%\Sunday Control`. The only things that use the network are the ones you switch on yourself: the optional Claude notes (sends the sermon text to Anthropic using your own key), the ProPresenter link, and the phone remote. Full details: [privacy page](https://oladapo04.github.io/Sunday-Control/privacy.html).
+
+## Code signing policy
+
+Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
+
+- Signed releases are built only from this repository by the GitHub Actions workflow in `.github/workflows/release.yml`, from a tagged commit.
+- Committers and reviewers: [Oladapo04](https://github.com/Oladapo04). Approvers: [Oladapo04](https://github.com/Oladapo04).
+- A release that is not signed yet shows Windows' "unknown publisher" warning; click **More info**, then **Run anyway**. Checksums are published with each release.
+- Privacy: see above.
+
 ## Notes
 
 - Not affiliated with ProPresenter / Renewed Vision.
 - Built with Python and Qt for Python (PySide6, LGPL). The program is MIT licensed - see `LICENSE`.
-- Windows code-signing is not set up, which is why the "unknown publisher" warning appears.
