@@ -42,7 +42,7 @@ import urllib.error
 import urllib.request
 from urllib.parse import parse_qs, quote, urlparse
 
-APP_VERSION = "1.0.1"
+APP_VERSION = "1.0.2"
 _DATA_ROOT = os.environ.get("APPDATA") or os.path.join(os.path.expanduser("~"), ".config")
 APP_DIR = os.path.join(_DATA_ROOT, "Sunday Control")
 _OLD_DIR = os.path.join(_DATA_ROOT, "CHOP Generator", "Sunday Control")      # where earlier versions kept their files
@@ -3841,16 +3841,37 @@ def run_qt(url):
                 v = self.view()
                 return v.window() if v is not None else None
 
-            def javaScriptConfirm(self, _origin, msg):
-                yes = QMessageBox.StandardButton.Yes
-                return QMessageBox.question(self._owner(), "Sunday Control", msg, yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No) == yes
+            def javaScriptConfirm(self, origin, msg):
+                try:
+                    box = QMessageBox(self._owner())
+                    box.setWindowTitle("Sunday Control")
+                    box.setText(str(msg))
+                    box.setIcon(QMessageBox.Icon.Question)
+                    box.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+                    box.setDefaultButton(QMessageBox.StandardButton.No)
+                    return box.exec() == QMessageBox.StandardButton.Yes
+                except Exception:                                           # noqa: BLE001  fall back to Qt's own box
+                    _log_error("confirm box failed, using the standard one:\n" + traceback.format_exc())
+                    return super().javaScriptConfirm(origin, msg)
 
-            def javaScriptAlert(self, _origin, msg):
-                QMessageBox.information(self._owner(), "Sunday Control", msg)
+            def javaScriptAlert(self, origin, msg):
+                try:
+                    box = QMessageBox(self._owner())
+                    box.setWindowTitle("Sunday Control")
+                    box.setText(str(msg))
+                    box.setIcon(QMessageBox.Icon.Information)
+                    box.exec()
+                except Exception:                                           # noqa: BLE001
+                    _log_error("alert box failed, using the standard one:\n" + traceback.format_exc())
+                    super().javaScriptAlert(origin, msg)
 
-            def javaScriptPrompt(self, _origin, msg, default):
-                text, ok = QInputDialog.getText(self._owner(), "Sunday Control", msg, text=default)
-                return ok, text
+            def javaScriptPrompt(self, origin, msg, default):
+                try:
+                    text, ok = QInputDialog.getText(self._owner(), "Sunday Control", str(msg), text=str(default))
+                    return ok, text
+                except Exception:                                           # noqa: BLE001
+                    _log_error("prompt box failed, using the standard one:\n" + traceback.format_exc())
+                    return super().javaScriptPrompt(origin, msg, default)
 
         def allow(page, origin, feature):
             local = origin.host() in ("127.0.0.1", "localhost")
