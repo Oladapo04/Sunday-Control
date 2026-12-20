@@ -45,6 +45,7 @@ code{background:#0f1322;border:1px solid var(--line);padding:1px 6px;border-radi
 <p class="s">A free Windows app for church media teams. Scripture, lyrics, slides, timers and sermon quotes, in its own window, <b>with no internet needed</b>. Works alongside ProPresenter.</p>
 <a class="btn" id="dl" href="#">Download for Windows</a><a class="btn2" id="rel" href="#">All versions</a>
 <div class="small" id="ver">Windows 10 or 11, 64-bit &middot; free &middot; open source</div>
+<div class="small">Free code signing provided by <a href="https://signpath.io/">SignPath.io</a>, certificate by <a href="https://signpath.org/">SignPath Foundation</a>.</div>
 <img class="shot" src="img/lyrics.jpg" alt="Sunday Control showing song lyrics, with a live preview of the output screen">
 </header>
 
@@ -72,24 +73,23 @@ code{background:#0f1322;border:1px solid var(--line);padding:1px 6px;border-radi
 
 <section id="faq"><h2>Help</h2><p class="lead">The common questions.</p>
 <details><summary>Does it really work without the internet?</summary><p>Yes. The app carries its own browser engine and runs a small server on your own computer. Only the optional Claude notes need internet.</p></details>
-<details><summary>Why does Windows warn me about an unknown publisher?</summary><p>Code-signing certificates cost money and this project does not have one yet. The warning is normal for new free apps. Checksums are published with each release so you can verify the download.</p></details>
+<details><summary>Why does Windows warn me about an unknown publisher?</summary><p>Releases are signed with a free certificate that SignPath Foundation provides to open source projects. A release that is not signed yet shows the Windows "unknown publisher" warning; click <i>More info</i>, then <i>Run anyway</i>. Checksums are published with each release so you can verify the download.</p></details>
 <details><summary>The window is blank or glitchy.</summary><p>Start <b>Sunday Control (safe graphics)</b> from the Start menu.</p></details>
 <details><summary>The microphone or camera is not found.</summary><p>In Windows Settings, Privacy, allow desktop apps to use the microphone and camera.</p></details>
 <details><summary>How do I get sermon transcription working?</summary><p>Download whisper.cpp and a model file (for example <code>ggml-large-v3-turbo.bin</code>), then open Sermon, Setup, and choose <i>Find them for me</i>.</p></details>
 <details><summary>Where is my data kept?</summary><p>In <code>%APPDATA%\Sunday Control</code>. Copy that folder to move to another computer.</p></details>
 </section>
 </div>
-<footer><div class="wrap">Sunday Control &middot; free and open source (MIT) &middot; not affiliated with ProPresenter / Renewed Vision &middot; <a id="issues" href="#">Report a problem</a></div></footer>
+<footer><div class="wrap">Sunday Control &middot; free and open source (MIT) &middot; not affiliated with ProPresenter / Renewed Vision &middot; <a id="issues" href="#">Report a problem</a> &middot; <a href="privacy.html">Privacy</a><br>Free code signing provided by <a href="https://signpath.io/">SignPath.io</a>, certificate by <a href="https://signpath.org/">SignPath Foundation</a>.</div></footer>
 <script>
-// Works out the GitHub address from this page's own address (owner.github.io/repo), so nothing needs editing.
+// The download buttons always point at the project's GitHub page, so this page works on any web address.
 (function(){
-  var h=location.hostname,m=h.match(/^(.+)\.github\.io$/),repo=location.pathname.split('/').filter(Boolean)[0];
-  if(!m||!repo)return;
-  var base='https://github.com/'+m[1]+'/'+repo;
+  var owner='Oladapo04',repo='Sunday-Control';
+  var base='https://github.com/'+owner+'/'+repo;
   function set(id,url){var e=document.getElementById(id);if(e)e.href=url}
   set('dl',base+'/releases/latest');set('rel',base+'/releases');set('ghlink',base);set('issues',base+'/issues');
   try{
-    fetch('https://api.github.com/repos/'+m[1]+'/'+repo+'/releases/latest').then(function(r){return r.ok?r.json():null}).then(function(j){
+    fetch('https://api.github.com/repos/'+owner+'/'+repo+'/releases/latest').then(function(r){return r.ok?r.json():null}).then(function(j){
       if(!j)return;
       var a=(j.assets||[]).filter(function(x){return /Setup\.exe$/i.test(x.name)})[0];
       if(a)set('dl',a.browser_download_url);
