@@ -43,7 +43,7 @@ code{background:#0f1322;border:1px solid var(--line);padding:1px 6px;border-radi
 <header class="hero">
 <h1>Run Sunday's screens<br>without the stress.</h1>
 <p class="s">A free Windows app for church media teams. Scripture, lyrics, slides, timers and sermon quotes, in its own window, <b>with no internet needed</b>. Works alongside ProPresenter.</p>
-<a class="btn" id="dl" href="#">Download for Windows</a><a class="btn2" id="rel" href="#">All versions</a>
+<a class="btn" id="dl" href="https://github.com/Oladapo04/Sunday-Control/releases/latest/download/Sunday_Control_Setup.exe">Download for Windows</a><a class="btn2" id="rel" href="#versions">Older versions</a>
 <div class="small" id="ver">Windows 10 or 11, 64-bit &middot; free &middot; open source</div>
 <div class="small">Free code signing provided by <a href="https://signpath.io/">SignPath.io</a>, certificate by <a href="https://signpath.org/">SignPath Foundation</a>.</div>
 <img class="shot" src="img/lyrics.jpg" alt="Sunday Control showing song lyrics, with a live preview of the output screen">
@@ -71,6 +71,9 @@ code{background:#0f1322;border:1px solid var(--line);padding:1px 6px;border-radi
 <li><b>Optional:</b> connect ProPresenter on its tab, or click <i>Phone</i> and open the address it shows on your phone to control it from there.</li>
 </ol></section>
 
+<section id="versions"><h2>Versions</h2><p class="lead">Every release of Sunday Control. The newest is at the top.</p>
+<div id="vlist"><div class="card"><span>All versions are listed on <a id="vfallback" href="https://github.com/Oladapo04/Sunday-Control/releases">GitHub</a>. (This list fills in here when your connection allows.)</span></div></div></section>
+
 <section id="faq"><h2>Help</h2><p class="lead">The common questions.</p>
 <details><summary>Does it really work without the internet?</summary><p>Yes. The app carries its own browser engine and runs a small server on your own computer. Only the optional Claude notes need internet.</p></details>
 <details><summary>Why does Windows warn me about an unknown publisher?</summary><p>Releases are signed with a free certificate that SignPath Foundation provides to open source projects. A release that is not signed yet shows the Windows "unknown publisher" warning; click <i>More info</i>, then <i>Run anyway</i>. Checksums are published with each release so you can verify the download.</p></details>
@@ -87,13 +90,37 @@ code{background:#0f1322;border:1px solid var(--line);padding:1px 6px;border-radi
   var owner='Oladapo04',repo='Sunday-Control';
   var base='https://github.com/'+owner+'/'+repo;
   function set(id,url){var e=document.getElementById(id);if(e)e.href=url}
-  set('dl',base+'/releases/latest');set('rel',base+'/releases');set('ghlink',base);set('issues',base+'/issues');
+  set('dl',base+'/releases/latest/download/Sunday_Control_Setup.exe');   // always the newest installer
+  set('ghlink',base);set('issues',base+'/issues');
   try{
     fetch('https://api.github.com/repos/'+owner+'/'+repo+'/releases/latest').then(function(r){return r.ok?r.json():null}).then(function(j){
       if(!j)return;
-      var a=(j.assets||[]).filter(function(x){return /Setup\.exe$/i.test(x.name)})[0];
-      if(a)set('dl',a.browser_download_url);
       document.getElementById('ver').textContent='Version '+String(j.tag_name||'').replace(/^v/,'')+' \u00b7 Windows 10 or 11, 64-bit \u00b7 free \u00b7 open source';
+    }).catch(function(){});
+  }catch(e){}
+  // the list of every version, filled in from GitHub (built with textContent, never raw HTML)
+  try{
+    fetch('https://api.github.com/repos/'+owner+'/'+repo+'/releases?per_page=30').then(function(r){return r.ok?r.json():null}).then(function(list){
+      var box=document.getElementById('vlist');
+      if(!box||!list||!list.length)return;
+      box.textContent='';
+      var latestDone=false;
+      list.filter(function(r){return !r.draft}).forEach(function(r){
+        var c=document.createElement('div');c.className='card';c.style.marginBottom='10px';
+        var b=document.createElement('b');b.textContent=(r.name||r.tag_name);
+        if(!latestDone&&!r.prerelease){latestDone=true;b.textContent+='  (newest)'}
+        c.appendChild(b);
+        var d=document.createElement('span');
+        var when=r.published_at?new Date(r.published_at).toLocaleDateString('en-GB',{day:'numeric',month:'long',year:'numeric'}):'';
+        d.textContent=when+' \u00b7 ';
+        var setup=(r.assets||[]).filter(function(x){return /Setup\.exe$/i.test(x.name)})[0];
+        var a1=document.createElement('a');a1.textContent=setup?'Download installer':'Open this release';a1.href=setup?setup.browser_download_url:r.html_url;
+        d.appendChild(a1);
+        var zip=(r.assets||[]).filter(function(x){return /Portable\.zip$/i.test(x.name)})[0];
+        if(zip){d.appendChild(document.createTextNode(' \u00b7 '));var a2=document.createElement('a');a2.textContent='Portable zip';a2.href=zip.browser_download_url;d.appendChild(a2)}
+        d.appendChild(document.createTextNode(' \u00b7 '));var a3=document.createElement('a');a3.textContent='Release notes';a3.href=r.html_url;d.appendChild(a3);
+        c.appendChild(document.createElement('br'));c.appendChild(d);box.appendChild(c);
+      });
     }).catch(function(){});
   }catch(e){}
 })();
