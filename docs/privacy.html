@@ -5,11 +5,12 @@
 <p><a href="./">&larr; Sunday Control</a></p>
 <h1>Privacy</h1><p>Last updated: December 2026</p>
 <h2>The short version</h2>
-<p>Sunday Control does not collect, send or sell any information about you or your church. It has no accounts, no analytics, no tracking and no automatic update check. It works without an internet connection.</p>
+<p>Sunday Control does not collect, send or sell any information about you or your church. It has no accounts, no analytics, no tracking and sends nothing about you. It works without an internet connection; if it is online it only asks GitHub whether a newer version exists (see below).</p>
 <h2>What stays on your computer</h2>
 <p>Songs, slides, quotes, settings, media files, sermon transcripts and notes are stored only on your own computer, in <code>%APPDATA%\Sunday Control</code>. Microphone and camera input is used only inside the app, to show it on your output screen or to transcribe the sermon on your own computer. It is not uploaded anywhere.</p>
-<h2>Things that use the network, only if you switch them on</h2>
+<h2>Things that use the network</h2>
 <ul>
+<li><b>New-version notice.</b> About 25 seconds after it starts, and then every 12 hours, the app asks <code>api.github.com</code> for the newest release number of this project, so it can show "a new version is ready". It only reads a public page. Nothing about you or your church is sent; as with any web request, GitHub sees your IP address and the app name and version. If you are offline it quietly does nothing. Turn it off in <b>Settings → General → Updates</b>. The app never downloads or installs anything by itself.</li>
 <li><b>Claude notes (optional).</b> If you enter your own Anthropic API key in the Sermon tab, the transcript text is sent to Anthropic's API to write notes, under your own account and Anthropic's terms. Nothing is sent if you leave the key empty. The key is stored only on your computer.</li>
 <li><b>ProPresenter link (optional).</b> If you enter a ProPresenter address, Sunday Control sends scripture, quotes and cues to that computer on your local network.</li>
 <li><b>Phone remote (optional).</b> When you open the phone remote, the app can be reached from other devices on your local network, protected by a secret code in its address. Turn it off by not using the Phone button.</li>

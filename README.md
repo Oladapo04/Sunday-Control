@@ -89,7 +89,7 @@ The download website is the `docs/` folder: in the repository's **Settings → P
 
 ## Privacy
 
-Sunday Control collects nothing and has no analytics or update checks. Your data stays in `%APPDATA%\Sunday Control`. The only things that use the network are the ones you switch on yourself: the optional Claude notes (sends the sermon text to Anthropic using your own key), the ProPresenter link, and the phone remote. Full details: [privacy page](https://oladapo04.github.io/Sunday-Control/privacy.html).
+Sunday Control collects nothing and has no analytics. Your data stays in `%APPDATA%\Sunday Control`. When it is online it asks GitHub whether a newer version exists, so it can show a "new version ready" notice (it sends nothing about you, never installs anything by itself, and you can turn it off in Settings). The other things that use the network are the ones you switch on yourself: the optional Claude notes (sends the sermon text to Anthropic using your own key), the ProPresenter link, and the phone remote. Full details: [privacy page](https://oladapo04.github.io/Sunday-Control/privacy.html).
 
 ## Code signing policy
 

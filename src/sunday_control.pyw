@@ -43,7 +43,7 @@ import urllib.error
 import urllib.request
 from urllib.parse import parse_qs, quote, urlparse
 
-APP_VERSION = "1.1.1"
+APP_VERSION = "1.2.0"
 _DATA_ROOT = os.environ.get("APPDATA") or os.path.join(os.path.expanduser("~"), ".config")
 APP_DIR = os.path.join(_DATA_ROOT, "Sunday Control")
 _OLD_DIR = os.path.join(_DATA_ROOT, "CHOP Generator", "Sunday Control")      # where earlier versions kept their files
@@ -758,6 +758,74 @@ def media_cleanup():
             os.remove(f)
 
 
+# ---- "a new version is out" notice (like ProPresenter's) --------------------
+UPDATE_REPO = "Oladapo04/Sunday-Control"
+UPD = {"ver": "", "page": "", "notes": "", "when": 0, "err": ""}
+
+
+def _vtuple(v):
+    return tuple(int(x) for x in re.findall(r"\d+", str(v))[:4]) or (0,)
+
+
+def update_check():
+    """Ask GitHub for the newest release. It only reads a public page and sends nothing about you. Quiet when offline."""
+    url = os.environ.get("SUNDAY_UPDATE_URL") or f"https://api.github.com/repos/{UPDATE_REPO}/releases/latest"
+    try:
+        rq = urllib.request.Request(url, headers={"User-Agent": "SundayControl/" + APP_VERSION, "Accept": "application/vnd.github+json"})
+        with urllib.request.urlopen(rq, timeout=8) as r:
+            d = json.loads(r.read().decode("utf-8", "replace"))
+        tag = str(d.get("tag_name") or "").strip()
+        if not tag:
+            raise ValueError("no release")
+        UPD.update(ver=tag.lstrip("vV"), page=str(d.get("html_url") or ""), notes=str(d.get("body") or "")[:1500], err="")
+    except urllib.error.HTTPError:
+        UPD["err"] = "none"                                                # GitHub answered, but there is no published release to read
+    except (urllib.error.URLError, OSError, TimeoutError):
+        UPD["err"] = "offline"
+    except Exception:
+        UPD["err"] = "unreadable"
+    UPD["when"] = time.time()
+    bump()
+
+
+def update_public():
+    newer = bool(UPD["ver"]) and _vtuple(UPD["ver"]) > _vtuple(APP_VERSION)
+    return {"cur": APP_VERSION, "on": SETTINGS.get("upd_check", True) is not False, "ver": UPD["ver"], "avail": newer,
+            "skipped": newer and SETTINGS.get("upd_skip") == UPD["ver"], "notes": UPD["notes"], "err": UPD["err"], "when": UPD["when"]}
+
+
+def update_loop():
+    time.sleep(25)                                                         # let the app finish starting first
+    while True:
+        if SETTINGS.get("upd_check", True) is not False:
+            update_check()
+        time.sleep(12 * 3600)
+
+
+def api_update(req):
+    a = str(req.get("action") or "")
+    if a == "check":
+        update_check()
+    elif a == "skip":
+        SETTINGS["upd_skip"] = UPD["ver"]
+    elif a == "auto":
+        SETTINGS["upd_check"] = bool(req.get("on"))
+        if SETTINGS["upd_check"] and not UPD["when"]:
+            threading.Thread(target=update_check, daemon=True).start()
+    elif a in ("page", "download"):
+        page = UPD["page"] if UPD["page"].startswith("https://github.com/" + UPDATE_REPO + "/") else f"https://github.com/{UPDATE_REPO}/releases/latest"
+        url = f"https://github.com/{UPDATE_REPO}/releases/latest/download/Sunday_Control_Setup.exe" if a == "download" else page
+        if os.environ.get("SUNDAY_NO_BROWSER"):
+            return {"ok": True, "opened": url}
+        webbrowser.open(url)
+        return {"ok": True, "opened": url}
+    else:
+        raise ValueError("Unknown update action.")
+    _write(SETTINGS_PATH, SETTINGS)
+    bump()
+    return {"ok": True, "update": update_public()}
+
+
 def api_bgvideo(req):
     """The looping video behind scripture and lyrics on our own Output screen."""
     mid = str(req.get("id") or "")
@@ -1285,7 +1353,7 @@ VER = [1]
 LAST_SEEN = [time.time()]
 
 DEFAULT_SETTINGS = {"theme": "dark", "font": "Segoe UI", "vnums": False, "maxch": 520, "align": "center", "view": "verse",
-                    "show_version": True, "themes": [], "media": []}
+                    "show_version": True, "themes": [], "media": [], "upd_check": True, "upd_skip": ""}
 SETTINGS = dict(DEFAULT_SETTINGS)
 LIVE = {"mode": "blank", "label": "", "qid": None, "page": 0, "pagecount": 0, "text": [], "scale": 1.0,
         "book": None, "chapter": None, "verse": None, "pstart": None, "pend": None, "plabel": "",
@@ -2049,7 +2117,7 @@ def api_lan(req):
 def snapshot(role):
     with LOCK:
         snap = {"v": VER[0], "now": time.time(), "live": dict(LIVE), "queue": list(QUEUE),
-                "camstat": dict(CAMSTAT), "qv": QV[0], "sv": SV[0], "timer": dict(TIMER), "runsheet": dict(RUNSHEET), "settings": dict(SETTINGS), "ffok": bool(ffmpeg_path()), "recent": list(RECENT), "pp": pp_public(), "events": list(EVENTS),
+                "camstat": dict(CAMSTAT), "qv": QV[0], "sv": SV[0], "timer": dict(TIMER), "runsheet": dict(RUNSHEET), "settings": dict(SETTINGS), "ffok": bool(ffmpeg_path()), "update": update_public(), "recent": list(RECENT), "pp": pp_public(), "events": list(EVENTS),
                 "bible": {"loaded": BIBLE.loaded, "name": BIBLE.abbr or BIBLE.name, "verses": BIBLE.count, "books": len(BIBLE.books),
                           "active": ACTIVE["id"], "compare": ACTIVE["compare"],
                           "versions": [{"id": x.id, "abbr": x.abbr, "name": x.name, "verses": x.count, "books": len(x.books)}
@@ -3612,7 +3680,7 @@ def api_pp(req):
 MASTER_POST = {"/api/lookup": api_lookup, "/api/show": api_show, "/api/queue/add": api_queue_add,
                "/api/queue/edit": api_queue_edit, "/api/step": api_step, "/api/display": api_display,
                "/api/scale": api_scale, "/api/settings": api_settings, "/api/goto": api_goto, "/api/pp": api_pp, "/api/search": api_search,
-               "/api/board": api_board, "/api/bgvideo": api_bgvideo, "/api/media/convert": api_media_convert, "/api/sermon/get": api_sermon_get, "/api/sermon/settings": api_sermon_settings, "/api/sermon/find": api_sermon_find, "/api/sermon/check": api_sermon_check, "/api/sermon/mic": api_sermon_mic, "/api/sermon/clear": api_sermon_clear, "/api/sermon/dismiss": api_sermon_dismiss, "/api/sermon/send": api_sermon_send, "/api/sermon/note": api_sermon_note, "/api/quote/add": api_quote_add, "/api/quote/list": api_quote_list, "/api/quote/edit": api_quote_edit, "/api/quote/show": api_quote_show, "/api/quote/ppclear": api_quote_ppclear, "/api/cam": api_cam, "/api/cam/report": api_cam_report, "/api/song/list": api_song_list, "/api/song/save": api_song_save, "/api/song/delete": api_song_delete, "/api/song/setlist": api_song_setlist, "/api/deck/list": api_deck_list, "/api/deck/save": api_deck_save, "/api/deck/delete": api_deck_delete, "/api/deck/show": api_deck_show, "/api/media/rename": api_media_rename, "/api/media/order": api_media_order, "/api/media/delete": api_media_delete, "/api/media/show": api_media_show, "/api/media/ctl": api_media_ctl, "/api/theme/save": api_theme_save, "/api/theme/delete": api_theme_delete, "/api/plan/clear": api_plan_clear, "/api/plan/preview": api_plan_preview, "/api/plan/apply": api_plan_apply, "/api/bible/set": api_bible_set, "/api/bible/remove": api_bible_remove, "/api/extract": api_extract, "/api/runsheet": api_runsheet,
+               "/api/board": api_board, "/api/bgvideo": api_bgvideo, "/api/update": api_update, "/api/media/convert": api_media_convert, "/api/sermon/get": api_sermon_get, "/api/sermon/settings": api_sermon_settings, "/api/sermon/find": api_sermon_find, "/api/sermon/check": api_sermon_check, "/api/sermon/mic": api_sermon_mic, "/api/sermon/clear": api_sermon_clear, "/api/sermon/dismiss": api_sermon_dismiss, "/api/sermon/send": api_sermon_send, "/api/sermon/note": api_sermon_note, "/api/quote/add": api_quote_add, "/api/quote/list": api_quote_list, "/api/quote/edit": api_quote_edit, "/api/quote/show": api_quote_show, "/api/quote/ppclear": api_quote_ppclear, "/api/cam": api_cam, "/api/cam/report": api_cam_report, "/api/song/list": api_song_list, "/api/song/save": api_song_save, "/api/song/delete": api_song_delete, "/api/song/setlist": api_song_setlist, "/api/deck/list": api_deck_list, "/api/deck/save": api_deck_save, "/api/deck/delete": api_deck_delete, "/api/deck/show": api_deck_show, "/api/media/rename": api_media_rename, "/api/media/order": api_media_order, "/api/media/delete": api_media_delete, "/api/media/show": api_media_show, "/api/media/ctl": api_media_ctl, "/api/theme/save": api_theme_save, "/api/theme/delete": api_theme_delete, "/api/plan/clear": api_plan_clear, "/api/plan/preview": api_plan_preview, "/api/plan/apply": api_plan_apply, "/api/bible/set": api_bible_set, "/api/bible/remove": api_bible_remove, "/api/extract": api_extract, "/api/runsheet": api_runsheet,
                "/api/timer": api_timer, "/api/lan": api_lan}
 REMOTE_POST = {"/api/pp", "/api/search", "/api/bible/set", "/api/lookup", "/api/show", "/api/queue/add", "/api/queue/edit", "/api/step", "/api/display",
                "/api/scale", "/api/timer"}
@@ -4254,6 +4322,7 @@ def main():
     start_quote_listener()
     threading.Thread(target=sermon_worker, daemon=True).start()
     threading.Thread(target=watchdog, daemon=True).start()
+    threading.Thread(target=update_loop, daemon=True).start()
     NATIVE["port"] = server.server_address[1]
     st = threading.Thread(target=server.serve_forever, daemon=True)
     st.start()
@@ -4677,16 +4746,18 @@ mark{background:rgba(245,192,74,.35);color:inherit;border-radius:3px;padding:0 1
 .ck{display:flex;gap:10px;padding:7px 2px;border-bottom:1px solid var(--line)}.ck .s{width:22px;font-weight:800}.ck.ok .s{color:var(--ok)}.ck.fail .s{color:var(--err)}.ck.warn .s{color:var(--warn)}.ck.info .s{color:var(--mut)}.ck small{display:block;color:var(--mut)}.ck .h{color:var(--warn)}.ckg{font-size:11.5px;letter-spacing:.9px;text-transform:uppercase;color:var(--mut);font-weight:700;margin:12px 0 2px}
 .hide{display:none!important}.msg{color:var(--err)}
 dialog{border:1px solid var(--line);border-radius:16px;background:var(--panel);color:var(--ink);max-width:720px;width:92vw;padding:18px;box-shadow:var(--shadow)}
+.updbar{display:flex;align-items:center;gap:9px;flex-wrap:wrap;padding:9px 18px;background:linear-gradient(90deg,#1c3d73,#2a56a3);color:#fff;font-size:13.5px}.updbar .grow{flex:1;min-width:220px}.updbar .btn{border-color:rgba(255,255,255,.35)}.updbar a.sk{color:#cfe0ff;cursor:pointer;font-size:12.5px;text-decoration:underline}
 dialog::backdrop{background:rgba(0,0,0,.6)}dialog h2{margin:0 0 8px;font-size:17px}
 dialog input[type=text],dialog textarea,dialog select{width:100%;padding:9px 11px;border:1px solid var(--line);border-radius:9px;background:var(--panel2);color:var(--ink);font:inherit}
 .rs{display:grid;grid-template-columns:1fr 90px 90px auto;gap:6px;margin:4px 0}label.l{display:block;font-size:12.5px;color:var(--mut);margin:10px 0 3px}
 @media (max-width:1180px){.shell{grid-template-columns:1fr}.views{overflow:visible}#liveSide{padding:0 12px 12px}.app{height:auto;overflow:visible}.view{overflow:visible}.gut{display:none}#v-scr .cols,.cols,.cols2,.cols2.pp,.cols2.med{grid-template-columns:1fr}.col{overflow:visible}.scrwrap{height:50vw}}
 </style></head><body class="app">
-<header class="top">
- <div class="brand"><span class="logo">&#10013;</span>Sunday Control</div>
+<div class="topwrap"><header class="top">
+ <div class="brand"><span class="logo">&#10013;</span>Sunday Control <small id="verTag" style="font-weight:400;opacity:.55;font-size:11px;margin-left:4px"></small></div>
  <div class="chips"><span class="chip warn" id="chipOut"><i></i><span>Output screen not open</span></span>
   <span class="chip" id="chipBible"><i></i><span>No Bible loaded</span></span><span class="chip warn" id="chipPP" style="cursor:pointer" title="ProPresenter connection"><i></i><span>ProPresenter: not set up</span></span><span class="chip t" id="chipClock"></span><span class="chip t hide" id="chipTimer"></span><span class="chip hide" id="chipAir" style="background:rgba(255,59,78,.18);border-color:var(--live);color:var(--ink)"><i style="background:var(--live)"></i><span>ON AIR</span></span><span class="chip warn hide" id="chipReh"><i></i><span>REHEARSAL &mdash; nothing is sent</span></span></div>
 </header>
+<div class="updbar hide" id="updBar"></div></div>
 <nav class="maintabs" id="mainTabs"><button data-v="scr" class="on">&#128214; Scripture</button><button data-v="tim">&#9201; Timer</button><button data-v="pp">&#127899; ProPresenter</button><button data-v="sld">&#127902; Slides</button><button data-v="lyr">&#127925; Lyrics</button><button data-v="cam">&#127909; Camera</button><button data-v="sm">&#127908; Sermon</button><button data-v="qt">&#128172; Quotes</button><button data-v="med">&#128444; Media</button><div class="acts"><button class="btn" id="openout" title="Open the Output screen for the projector">&#9635; Output</button><button class="btn" id="openstage">&#9201; Timer screen</button>
   <button class="btn" id="remotebtn">&#128241; Phone</button><button class="btn" id="planbtn" title="Plan a service from your Word files">&#128203; Plan</button><button class="btn" id="layReset" title="Put the Scripture panels back to their normal sizes">&#8634;</button><button class="btn" id="setbtn">&#9881; Settings</button><button class="btn" id="themeBtn" title="Dark / light">&#9788;</button><button class="btn" id="quit">Quit</button></div></nav>
 <div class="shell"><div class="views">
@@ -4771,6 +4842,8 @@ dialog input[type=text],dialog textarea,dialog select{width:100%;padding:9px 11p
  <div style="flex:1"><label class="l">Most characters on one screen (when showing several verses)</label><input type="text" id="s-maxch"></div></div>
  <label class="l" style="color:var(--ink)"><input type="checkbox" id="s-vnums"> Show verse numbers when several verses are on one screen</label>
  <label class="l" style="color:var(--ink)"><input type="checkbox" id="s-showver"> Show the version name with the reference when more than one version is loaded</label>
+ <div style="margin-top:14px;padding-top:10px;border-top:1px solid var(--line)"><label class="l" style="color:var(--ink);margin-top:0"><b>Updates</b></label><div class="kbd" id="updTxt"></div>
+  <div class="row" style="margin-top:6px;align-items:center"><button class="btn sm" id="updNow">Check now</button><label class="l" style="color:var(--ink);margin:0 0 0 8px"><input type="checkbox" id="updAuto"> Tell me when a new version is out</label></div></div>
  </div><div id="set-bib" class="hide">
  <h2 style="margin-top:0">Bible versions</h2><div class="plist" id="s-versions"></div>
  <div class="row" style="margin-top:8px"><input type="text" id="addAbbr" placeholder="Short name for a new version, e.g. NKJV" style="width:260px;padding:8px 10px;border-radius:9px;background:var(--panel2);color:var(--ink);border:1px solid var(--line)"><input type="file" id="bibfile2" style="flex:1"></div><div id="bibmsg2" class="kbd" style="margin-top:4px"></div>
@@ -5784,8 +5857,23 @@ function drawVerSel(S){
 $('#verSel').onchange=e=>api('/api/bible/set',{active:e.target.value});
 $('#cmpSel').onchange=e=>api('/api/bible/set',{compare:e.target.value||null});
 /* ---------- state ---------- */
+let UPD_LATER=false,UPD_GONE=false;
+function drawUpd(S){
+  const u=S.update;if(!u)return;const bar=$('#updBar');
+  const show=u.avail&&!u.skipped&&!UPD_LATER&&u.on!==false;
+  bar.classList.toggle('hide',!show);
+  if(show&&!UPD_GONE)bar.innerHTML='<span class="grow">&#127381; <b>Sunday Control '+esc(u.ver)+'</b> is ready to download. You have '+esc(u.cur)+'.</span><button class="btn sm pri" id="updDl">Download update</button><button class="btn sm" id="updNotes">What&rsquo;s new</button><button class="btn sm" id="updLater">Later</button><a class="sk" id="updSkip">Skip this version</a>';
+  const t=$('#updTxt');if(t){t.textContent=u.avail?('Version '+u.ver+' is available. You have '+u.cur+'.'+(u.skipped?' (You chose to skip it.)':'')):u.err==='offline'?('You have version '+u.cur+'. Could not reach the internet to check.'):u.err?('You have version '+u.cur+'. Could not read the latest version just now.'):u.ver?('You are up to date: version '+u.cur+'.'):('You have version '+u.cur+'.');$('#updAuto').checked=u.on!==false;}
+}
+document.addEventListener('click',async e=>{const id=e.target&&e.target.id;if(id==='updDl'){const r=await api('/api/update',{action:'download'});UPD_GONE=true;$('#updBar').innerHTML='<span class="grow">Your browser is downloading the update. When it finishes, <b>close Sunday Control</b>, open the downloaded file and follow the steps. Your songs and settings are kept.</span><button class="btn sm" id="updOk">OK</button>';}
+ else if(id==='updOk'){UPD_LATER=true;UPD_GONE=false;$('#updBar').classList.add('hide');}
+ else if(id==='updNotes')api('/api/update',{action:'page'});
+ else if(id==='updLater'){UPD_LATER=true;$('#updBar').classList.add('hide');}
+ else if(id==='updSkip'){await api('/api/update',{action:'skip'});}
+ else if(id==='updNow'){$('#updTxt').textContent='Checking\u2026';await api('/api/update',{action:'check'});drawUpd(ST);}
+ else if(id==='updAuto'){await api('/api/update',{action:'auto',on:$('#updAuto').checked});}});
 function render(S){
-  drawPP(S);
+  drawUpd(S);drawPP(S);$('#verTag').textContent=S.update?'v'+S.update.cur:'';
   $('#tAuto').checked=S.runsheet.auto!==false;$('#tRehearse').checked=!!S.runsheet.rehearsal;$('#tStage').checked=!!S.runsheet.stage_warn;$('#chipReh').classList.toggle('hide',!S.runsheet.rehearsal);
   const L=S.live;
   const nv=(S.bible.versions||[]).length;

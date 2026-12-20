@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.2.0
+- New: a "new version is ready" notice, like ProPresenter's. A blue bar appears at the top with **Download update**, **What's new**, **Later** and **Skip this version**. The app checks GitHub quietly (about 25 seconds after start, then every 12 hours). It only reads the newest release number, never installs anything by itself, and does nothing when offline.
+- Settings → General → Updates: shows your version, a **Check now** button and a switch to turn the notice off.
+- The installer now offers to close a running Sunday Control when you install an update.
+
 ## 1.1.1
 - Fixed: if the Output window was closed by mistake, the Output button could not open it again (the app said it was open, but the window was only hidden). A closed pop-up window is now really closed, so the button opens a fresh one.
 
