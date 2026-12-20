@@ -15,6 +15,7 @@ A free church-service operator console for Windows. It runs on your own computer
 - **Sermon** - live transcription on your PC (whisper.cpp), flagged quotable lines, notes. Optional Claude notes if you add your own key.
 - **Quotes** - send a flagged quote to the screen with one click.
 - **Phone remote** - control it from a phone on the same Wi-Fi.
+- **Video behind the words** - a looping video behind scripture, lyrics and slides on the Output screen.
 - **Media** library, themes, and a live-output panel on every tab.
 
 Everything runs locally. Nothing is sent anywhere unless you switch on the optional Claude notes yourself.
@@ -28,6 +29,12 @@ Everything runs locally. Nothing is sent anywhere unless you switch on the optio
 Prefer no installer? Download **Sunday_Control_Portable.zip**, unzip it anywhere (a USB stick is fine) and run `Sunday_Control.exe`.
 
 The window uses its own built-in browser engine, so it does not depend on Edge, Chrome or the internet. That is why the download is a few hundred MB.
+
+## Videos
+
+Add pictures and videos in the **Media** tab. The app window can play WebM video, but not H.264 (the usual `.mp4`), so the app **converts videos to WebM for you** when you add them. Conversion takes about as long as the video lasts and you can keep working while it runs. Videos added before this feature show a **Convert** button.
+
+To put a video behind the words, go to **Media → Video behind the words**, choose a video, and tick where it should play (scripture, song lyrics, other slides). A song or slide can also use its own video: in its editor choose **A picture or video** as the background. Tip: use a short, smooth, not-too-bright loop and raise **Darken** if the words are hard to read. The background video is shown on Sunday Control's own Output screen, not in ProPresenter.
 
 ## First run
 
@@ -96,4 +103,5 @@ Free code signing provided by [SignPath.io](https://signpath.io/), certificate b
 ## Notes
 
 - Not affiliated with ProPresenter / Renewed Vision.
+- The Windows download includes [FFmpeg](https://ffmpeg.org/) (an LGPL build from [BtbN/FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds)), used only to convert videos. FFmpeg is copyright the FFmpeg developers; its licence file is in the `ffmpeg` folder of the app.
 - Built with Python and Qt for Python (PySide6, LGPL). The program is MIT licensed - see `LICENSE`.

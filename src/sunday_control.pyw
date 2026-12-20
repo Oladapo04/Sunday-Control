@@ -14,6 +14,7 @@ You load a Bible file once (for example the free KJV from github.com/scrollmappe
 """
 import array
 import contextlib
+import glob
 import hashlib
 import queue
 import shutil
@@ -42,7 +43,7 @@ import urllib.error
 import urllib.request
 from urllib.parse import parse_qs, quote, urlparse
 
-APP_VERSION = "1.0.3"
+APP_VERSION = "1.1.0"
 _DATA_ROOT = os.environ.get("APPDATA") or os.path.join(os.path.expanduser("~"), ".config")
 APP_DIR = os.path.join(_DATA_ROOT, "Sunday Control")
 _OLD_DIR = os.path.join(_DATA_ROOT, "CHOP Generator", "Sunday Control")      # where earlier versions kept their files
@@ -604,6 +605,173 @@ MEDIA_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
                ".bmp": "image/bmp", ".mp4": "video/mp4", ".m4v": "video/mp4", ".webm": "video/webm", ".ogv": "video/ogg"}
 MAX_MEDIA = 600 * 1024 * 1024
 
+# ---- converting videos so the built-in browser engine can play them -------------------------------------------------
+# The window's engine (Qt WebEngine) plays WebM (VP8/VP9) but not H.264 (the usual .mp4). So videos are converted to WebM.
+_FF = {"t": 0.0, "p": ""}
+
+
+def _bundled_ffmpeg():
+    names = ("ffmpeg.exe", "ffmpeg")
+    roots = [getattr(sys, "_MEIPASS", ""), os.path.dirname(os.path.abspath(sys.argv[0] or ".")), os.path.dirname(os.path.abspath(__file__))]
+    for r in roots:
+        for sub in ("ffmpeg", ""):
+            for n in names:
+                p = os.path.join(r, sub, n) if r else ""
+                if p and os.path.isfile(p):
+                    return p
+    return ""
+
+
+def ffmpeg_path():
+    """The ffmpeg that comes with the app, else the one chosen in the Sermon setup, else one on the PATH."""
+    if time.time() - _FF["t"] < 5:
+        return _FF["p"]
+    p = _bundled_ffmpeg()
+    if not p:
+        try:
+            cand = SC.get("ffmpeg") or ""
+        except NameError:
+            cand = ""
+        p = cand if cand and os.path.isfile(cand) else (shutil.which("ffmpeg") or "")
+    _FF.update(t=time.time(), p=p)
+    return p
+
+
+CONVQ = queue.Queue()
+_CONV_T = [None]
+
+
+def _conv_flags():
+    return {"creationflags": 0x08000000} if os.name == "nt" else {}
+
+
+def _duration_of(path):
+    try:
+        r = subprocess.run([ffmpeg_path(), "-hide_banner", "-i", path], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30, **_conv_flags())
+        mm = re.search(r"Duration:\s*(\d+):(\d+):([\d.]+)", r.stderr.decode("utf8", "replace"))
+        if mm:
+            return int(mm.group(1)) * 3600 + int(mm.group(2)) * 60 + float(mm.group(3))
+    except Exception:                                                      # noqa: BLE001
+        pass
+    return 0.0
+
+
+def _convert_one(mid):
+    m, p = _media_path(mid)
+    if not m or not os.path.isfile(p):
+        return
+    ff = ffmpeg_path()
+    out = os.path.join(MEDIA_DIR, mid + ".conv.webm")
+    m.update(conv="running", pct=0)
+    bump()
+    dur = _duration_of(p)
+    cmd = [ff, "-y", "-hide_banner", "-loglevel", "error", "-i", p, "-map", "0:v:0", "-map", "0:a:0?",
+           "-vf", "scale='min(1920,iw)':-2", "-c:v", "libvpx-vp9", "-b:v", "0", "-crf", "34", "-deadline", "realtime",
+           "-cpu-used", "6", "-row-mt", "1", "-pix_fmt", "yuv420p", "-c:a", "libopus", "-b:a", "96k",
+           "-progress", "pipe:1", "-nostats", out]
+    tail, last = [], 0.0
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", **_conv_flags())
+    for line in proc.stdout:
+        line = line.strip()
+        if line.startswith("out_time_us=") or line.startswith("out_time_ms="):
+            try:
+                secs = int(line.split("=", 1)[1]) / 1e6
+            except ValueError:
+                continue
+            if dur and time.time() - last > 1:
+                last = time.time()
+                m["pct"] = max(0, min(99, int(secs * 100 / dur)))
+                bump()
+        elif "=" not in line and line:
+            tail.append(line)
+    rc = proc.wait()
+    if rc != 0 or not os.path.isfile(out) or os.path.getsize(out) == 0:
+        with contextlib.suppress(OSError):
+            os.remove(out)
+        why = " ".join(tail[-2:])
+        if "Invalid data" in why or "Error opening input" in why or not why:
+            why = "That file does not look like a video this app can read. It may be damaged."
+        else:
+            why = why.replace(MEDIA_DIR, "").strip()
+        m.update(conv="failed", err=why[:200])
+        m.pop("pct", None)
+        bump()
+        return
+    with LOCK:
+        newp = os.path.join(MEDIA_DIR, mid + ".webm")
+        os.replace(out, newp)
+        if os.path.abspath(p) != os.path.abspath(newp):
+            with contextlib.suppress(OSError):
+                os.remove(p)
+        m["ext"], m["size"] = ".webm", os.path.getsize(newp)
+        for k in ("conv", "pct", "err"):
+            m.pop(k, None)
+        _write(SETTINGS_PATH, SETTINGS)
+        bump()
+
+
+def _conv_worker():
+    while True:
+        mid = CONVQ.get()
+        try:
+            _convert_one(mid)
+        except Exception as e:                                             # noqa: BLE001
+            m, _ = _media_path(mid)
+            if m:
+                m.update(conv="failed", err=str(e)[:200])
+                m.pop("pct", None)
+                bump()
+
+
+def media_convert_start(mid):
+    m, p = _media_path(mid)
+    if not m or m.get("kind") != "video" or m.get("ext") == ".webm" or m.get("conv") in ("queued", "running"):
+        return False
+    if not ffmpeg_path():
+        raise ValueError("The video converter (ffmpeg) was not found, so this video cannot be changed into a format this window can play.")
+    m.update(conv="queued", pct=0)
+    m.pop("err", None)
+    CONVQ.put(mid)
+    if _CONV_T[0] is None:
+        _CONV_T[0] = threading.Thread(target=_conv_worker, daemon=True)
+        _CONV_T[0].start()
+    bump()
+    return True
+
+
+def api_media_convert(req):
+    ids = [req.get("id")] if req.get("id") else [m["id"] for m in SETTINGS.get("media", [])]
+    n = 0
+    for i in ids:
+        n += 1 if media_convert_start(i) else 0
+    return {"ok": True, "started": n}
+
+
+def media_cleanup():
+    """After a restart nothing is converting any more: drop stale 'converting' marks."""
+    for m in SETTINGS.get("media", []):
+        if m.get("conv") in ("queued", "running"):
+            for k in ("conv", "pct"):
+                m.pop(k, None)
+    for f in glob.glob(os.path.join(MEDIA_DIR, "*.conv.webm")):
+        with contextlib.suppress(OSError):
+            os.remove(f)
+
+
+def api_bgvideo(req):
+    """The looping video behind scripture and lyrics on our own Output screen."""
+    mid = str(req.get("id") or "")
+    if mid:
+        m, p = _media_path(mid)
+        if not m or m.get("kind") != "video" or not os.path.isfile(p):
+            raise ValueError("Pick a video from the library.")
+    SETTINGS["bgvideo"] = {"id": mid, "dim": max(0, min(85, int(req.get("dim", 35)))),
+                           "scripture": bool(req.get("scripture", True)), "lyrics": bool(req.get("lyrics", True)),
+                           "slides": bool(req.get("slides", True)), "idle": bool(req.get("idle", False))}
+    _write(SETTINGS_PATH, SETTINGS)
+    bump()
+    return {"ok": True}
+
 
 def _media_path(mid):
     for m in SETTINGS.get("media", []):
@@ -612,7 +780,7 @@ def _media_path(mid):
     return None, None
 
 
-def api_media_upload(name, data):
+def api_media_upload(name, data, conv=False):
     ext = os.path.splitext(name)[1].lower()
     if ext not in MEDIA_TYPES:
         raise ValueError("I can show pictures (png, jpg, gif, webp) and videos (mp4, webm). '" + name + "' is a different kind of file.")
@@ -628,6 +796,9 @@ def api_media_upload(name, data):
         SETTINGS.setdefault("media", []).append(item)
         _write(SETTINGS_PATH, SETTINGS)
         bump()
+    if conv and item["kind"] == "video" and ext != ".webm" and ffmpeg_path():
+        with contextlib.suppress(ValueError):
+            media_convert_start(mid)
     return {"ok": True, "item": item}
 
 
@@ -659,13 +830,14 @@ def api_media_delete(req):
     if LIVE["media"] and LIVE["media"]["id"] == m["id"]:
         LIVE.update(mode="blank", media=None)
     SETTINGS["media"] = [x for x in SETTINGS["media"] if x["id"] != m["id"]]
+    if (SETTINGS.get("bgvideo") or {}).get("id") == m["id"]:
+        SETTINGS["bgvideo"] = dict(SETTINGS["bgvideo"], id="")
     for t in SETTINGS.get("themes", []):
         if t.get("bgImage") == m["id"]:
             t["bgImage"] = ""
-    try:
-        os.remove(p)
-    except OSError:
-        pass
+    for f in (p, os.path.join(MEDIA_DIR, m["id"] + ".conv.webm")):
+        with contextlib.suppress(OSError):
+            os.remove(f)
     _write(SETTINGS_PATH, SETTINGS)
     bump()
     return {"ok": True}
@@ -1877,7 +2049,7 @@ def api_lan(req):
 def snapshot(role):
     with LOCK:
         snap = {"v": VER[0], "now": time.time(), "live": dict(LIVE), "queue": list(QUEUE),
-                "camstat": dict(CAMSTAT), "qv": QV[0], "sv": SV[0], "timer": dict(TIMER), "runsheet": dict(RUNSHEET), "settings": dict(SETTINGS), "recent": list(RECENT), "pp": pp_public(), "events": list(EVENTS),
+                "camstat": dict(CAMSTAT), "qv": QV[0], "sv": SV[0], "timer": dict(TIMER), "runsheet": dict(RUNSHEET), "settings": dict(SETTINGS), "ffok": bool(ffmpeg_path()), "recent": list(RECENT), "pp": pp_public(), "events": list(EVENTS),
                 "bible": {"loaded": BIBLE.loaded, "name": BIBLE.abbr or BIBLE.name, "verses": BIBLE.count, "books": len(BIBLE.books),
                           "active": ACTIVE["id"], "compare": ACTIVE["compare"],
                           "versions": [{"id": x.id, "abbr": x.abbr, "name": x.name, "verses": x.count, "books": len(x.books)}
@@ -3440,7 +3612,7 @@ def api_pp(req):
 MASTER_POST = {"/api/lookup": api_lookup, "/api/show": api_show, "/api/queue/add": api_queue_add,
                "/api/queue/edit": api_queue_edit, "/api/step": api_step, "/api/display": api_display,
                "/api/scale": api_scale, "/api/settings": api_settings, "/api/goto": api_goto, "/api/pp": api_pp, "/api/search": api_search,
-               "/api/board": api_board, "/api/sermon/get": api_sermon_get, "/api/sermon/settings": api_sermon_settings, "/api/sermon/find": api_sermon_find, "/api/sermon/check": api_sermon_check, "/api/sermon/mic": api_sermon_mic, "/api/sermon/clear": api_sermon_clear, "/api/sermon/dismiss": api_sermon_dismiss, "/api/sermon/send": api_sermon_send, "/api/sermon/note": api_sermon_note, "/api/quote/add": api_quote_add, "/api/quote/list": api_quote_list, "/api/quote/edit": api_quote_edit, "/api/quote/show": api_quote_show, "/api/quote/ppclear": api_quote_ppclear, "/api/cam": api_cam, "/api/cam/report": api_cam_report, "/api/song/list": api_song_list, "/api/song/save": api_song_save, "/api/song/delete": api_song_delete, "/api/song/setlist": api_song_setlist, "/api/deck/list": api_deck_list, "/api/deck/save": api_deck_save, "/api/deck/delete": api_deck_delete, "/api/deck/show": api_deck_show, "/api/media/rename": api_media_rename, "/api/media/order": api_media_order, "/api/media/delete": api_media_delete, "/api/media/show": api_media_show, "/api/media/ctl": api_media_ctl, "/api/theme/save": api_theme_save, "/api/theme/delete": api_theme_delete, "/api/plan/clear": api_plan_clear, "/api/plan/preview": api_plan_preview, "/api/plan/apply": api_plan_apply, "/api/bible/set": api_bible_set, "/api/bible/remove": api_bible_remove, "/api/extract": api_extract, "/api/runsheet": api_runsheet,
+               "/api/board": api_board, "/api/bgvideo": api_bgvideo, "/api/media/convert": api_media_convert, "/api/sermon/get": api_sermon_get, "/api/sermon/settings": api_sermon_settings, "/api/sermon/find": api_sermon_find, "/api/sermon/check": api_sermon_check, "/api/sermon/mic": api_sermon_mic, "/api/sermon/clear": api_sermon_clear, "/api/sermon/dismiss": api_sermon_dismiss, "/api/sermon/send": api_sermon_send, "/api/sermon/note": api_sermon_note, "/api/quote/add": api_quote_add, "/api/quote/list": api_quote_list, "/api/quote/edit": api_quote_edit, "/api/quote/show": api_quote_show, "/api/quote/ppclear": api_quote_ppclear, "/api/cam": api_cam, "/api/cam/report": api_cam_report, "/api/song/list": api_song_list, "/api/song/save": api_song_save, "/api/song/delete": api_song_delete, "/api/song/setlist": api_song_setlist, "/api/deck/list": api_deck_list, "/api/deck/save": api_deck_save, "/api/deck/delete": api_deck_delete, "/api/deck/show": api_deck_show, "/api/media/rename": api_media_rename, "/api/media/order": api_media_order, "/api/media/delete": api_media_delete, "/api/media/show": api_media_show, "/api/media/ctl": api_media_ctl, "/api/theme/save": api_theme_save, "/api/theme/delete": api_theme_delete, "/api/plan/clear": api_plan_clear, "/api/plan/preview": api_plan_preview, "/api/plan/apply": api_plan_apply, "/api/bible/set": api_bible_set, "/api/bible/remove": api_bible_remove, "/api/extract": api_extract, "/api/runsheet": api_runsheet,
                "/api/timer": api_timer, "/api/lan": api_lan}
 REMOTE_POST = {"/api/pp", "/api/search", "/api/bible/set", "/api/lookup", "/api/show", "/api/queue/add", "/api/queue/edit", "/api/step", "/api/display",
                "/api/scale", "/api/timer"}
@@ -3490,6 +3662,12 @@ class Handler(BaseHTTPRequestHandler):
         if not m or not os.path.isfile(p):
             return self._send(404, "Not found", "text/plain")
         size = os.path.getsize(p)
+        etag = '"%x-%x"' % (size, int(os.path.getmtime(p)))
+        if self.headers.get("If-None-Match") == etag and not self.headers.get("Range"):
+            self.send_response(304)
+            self.send_header("ETag", etag)
+            self.end_headers()
+            return
         start, end, code = 0, size - 1, 200
         mm = re.match(r"bytes=(\d*)-(\d*)", self.headers.get("Range") or "")
         if mm and (mm.group(1) or mm.group(2)):
@@ -3504,7 +3682,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", MEDIA_TYPES.get(m["ext"], "application/octet-stream"))
         self.send_header("Accept-Ranges", "bytes")
         self.send_header("Content-Length", str(end - start + 1))
-        self.send_header("Cache-Control", "private, max-age=3600")
+        self.send_header("Cache-Control", "private, no-cache")
+        self.send_header("ETag", etag)
         if code == 206:
             self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
         self.end_headers()
@@ -3605,7 +3784,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, sermon_handle_audio(raw, u.query))
             if u.path == "/api/media/upload" and role == "master":
                 name = os.path.basename(parse_qs(u.query).get("name", ["media"])[0])
-                return self._send(200, api_media_upload(name, raw))
+                return self._send(200, api_media_upload(name, raw, parse_qs(u.query).get("conv", [""])[0] == "1"))
             if u.path == "/api/bible/upload" and role == "master":
                 name = os.path.basename(parse_qs(u.query).get("name", ["bible"])[0])
                 abbr = parse_qs(u.query).get("abbr", [""])[0]
@@ -4051,6 +4230,11 @@ def main():
     if server is None:
         raise OSError("Could not find a free port to start on.")
     init_state()
+    media_cleanup()
+    with contextlib.suppress(Exception):                                   # use the ffmpeg that comes with the app for sermon recordings too
+        b = _bundled_ffmpeg()
+        if b and not (SC.get("ffmpeg") and os.path.isfile(SC["ffmpeg"])):
+            SC["ffmpeg"] = b
     pp_init()
     threading.Thread(target=pp_poll, daemon=True).start()
     threading.Thread(target=stage_watch, daemon=True).start()
@@ -4137,12 +4321,14 @@ body.black{background:#000!important}
 #txt sup{font-size:.55em;opacity:.7;margin-right:.15em;vertical-align:.45em}
 .vb{margin:0 0 .55em}.vt{font-size:.42em;letter-spacing:.12em;opacity:.65;font-weight:700;margin-bottom:.1em}
 #ref{padding:1vmin 6vmin 4vmin;text-align:right;font-size:max(3.6vmin,18px);font-weight:700;opacity:.85}
+body.vbg #txt,body.vbg #ref{text-shadow:0 .25vmin 1.6vmin rgba(0,0,0,.8),0 0 .6vmin rgba(0,0,0,.6)}
+#bgv{position:fixed;inset:0;width:100%;height:100%;object-fit:cover;z-index:0;display:none;background:#000;pointer-events:none}
 #dim{position:fixed;inset:0;z-index:0;pointer-events:none}#box,#ref{position:relative;z-index:1}
 #med{position:fixed;inset:0;z-index:5;background:#000;display:none}
 #cam{position:fixed;z-index:6;background:#000;display:none;border-radius:1vmin;box-shadow:0 .5vmin 3vmin rgba(0,0,0,.6)}body.black #cam{visibility:hidden}
 #hint{position:fixed;z-index:9;left:50%;bottom:4vh;transform:translateX(-50%);background:rgba(0,0,0,.7);color:#fff;padding:8px 16px;border-radius:8px;font:16px system-ui;transition:opacity .6s}
 </style></head><body>
-<div id="dim"></div><div id="box"><div id="txt"></div></div><div id="ref"></div><div id="med"></div><video id="cam" playsinline autoplay muted></video><div id="hint">Double-click for full screen</div>
+<video id="bgv" muted loop autoplay playsinline></video><div id="dim"></div><div id="box"><div id="txt"></div></div><div id="ref"></div><div id="med"></div><video id="cam" playsinline autoplay muted></video><div id="hint">Double-click for full screen</div>
 <script>
 __COMMON__
 const box=$('#box'),txt=$('#txt'),ref=$('#ref');let key='',TH=null,MEDKEY='',MEDEL=null;
@@ -4157,7 +4343,7 @@ function fit(){
   txt.style.fontSize=(best*(L.mode==='slide'?(L.slide.size||100)/100:(L.scale||1)))+'px';
 }
 function showMedia(m){const med=$('#med');med.style.display='block';const k=m.id+'|'+m.stamp;
-  if(k!==MEDKEY){MEDKEY=k;med.innerHTML='';const el=document.createElement(m.kind==='video'?'video':'img');el.src='/media/'+m.id+'?t='+T;el.style.cssText='width:100%;height:100%';if(m.kind==='video'){el.playsInline=true;el.preload='auto';}med.appendChild(el);MEDEL=el;}
+  if(k!==MEDKEY){MEDKEY=k;med.innerHTML='';const el=document.createElement(m.kind==='video'?'video':'img');el.src='/media/'+m.id+'?t='+T;el.style.cssText='width:100%;height:100%';if(m.kind==='video'){el.playsInline=true;el.preload='auto';el.onerror=()=>{const h=$('#hint');if(h){h.textContent='This video cannot be played here. Convert it in the Media tab.';h.style.opacity=1;setTimeout(()=>h.style.opacity=0,8000);}};}med.appendChild(el);MEDEL=el;}
   const el=MEDEL;el.style.objectFit=m.fit==='cover'?'cover':'contain';
   if(m.kind==='video'){el.loop=!!m.loop;el.muted=preview||!!m.muted;if(m.paused)el.pause();else el.play().catch(()=>{el.muted=true;el.play().catch(()=>{});const h=$('#hint');if(h){h.textContent='Click this screen once to turn the sound on';h.style.opacity=1;setTimeout(()=>h.style.opacity=0,6000);}});}}
 function hideMedia(){const med=$('#med');if(MEDKEY){med.innerHTML='';MEDKEY='';MEDEL=null;}med.style.display='none';}
@@ -4183,11 +4369,25 @@ async function camSync(c){
     const t=CAMS.getVideoTracks()[0]||CAMS.getAudioTracks()[0];camReport(true,'Running: '+(t?t.label:'device'));
   }catch(e){CAMKEY='';camReport(false,(e.name||'Error')+(e.message?': '+e.message:''));}
 }
+var BGKEY='';
+function bgSet(m,dim){const v=$('#bgv');if(!v)return;
+  if(!m){document.body.classList.remove('vbg');if(BGKEY){v.style.display='none';try{v.pause();}catch(e){}}BGKEY='';return;}
+  const k=m.id+'|'+m.ext+'|'+m.size;
+  if(k!==BGKEY){BGKEY=k;v.onerror=()=>{const h=$('#hint');if(h){h.textContent='The background video cannot play here. Convert it in the Media tab.';h.style.opacity=1;setTimeout(()=>h.style.opacity=0,8000);}};v.src='/media/'+m.id+'?t='+T;}
+  document.body.classList.add('vbg');v.style.display='block';v.muted=true;v.play().catch(()=>{});$('#dim').style.background='rgba(0,0,0,'+dim+')';}
 function render(S){
   const L=S.live,s=S.settings;
-  const k=JSON.stringify([L,s,innerWidth,innerHeight]);if(k===key)return;key=k;camSync(L.cam);
+  const sk=Object.assign({},s,{media:(s.media||[]).map(m=>[m.id,m.kind,m.ext,m.size])});
+  const k=JSON.stringify([L,sk,innerWidth,innerHeight]);if(k===key)return;key=k;camSync(L.cam);
   document.body.className=L.mode==='black'?'black':'';
   TH=themeOf(s);applyTheme(TH,{root:document.body,dim:$('#dim'),box,txt,ref},'vmin',id=>'/media/'+id+'?t='+T);
+  {const BV=s.bgvideo||{},byId=id=>(s.media||[]).find(m=>m.id===id&&m.kind==='video');let vm=null,dm=TH.dim!=null?TH.dim:0.35;
+   if(L.mode==='slide'&&L.slide&&!L.slide.media){const sl0=L.slide;
+     if(sl0.bg&&sl0.bg.startsWith('media:'))vm=byId(sl0.bg.slice(6))||null;
+     else if(!sl0.bg&&BV.id&&(String(sl0.deck||'').startsWith('song:')?BV.lyrics!==false:BV.slides!==false)){vm=byId(BV.id)||null;if(vm)dm=(BV.dim!=null?BV.dim:35)/100;}}
+   else if(L.mode==='scripture'&&BV.id&&BV.scripture!==false){vm=byId(BV.id)||null;if(vm)dm=(BV.dim!=null?BV.dim:35)/100;}
+   else if(L.mode==='blank'&&BV.id&&BV.idle){vm=byId(BV.id)||null;if(vm)dm=(BV.dim!=null?BV.dim:35)/100;}
+   bgSet(vm,dm);}
   txt.style.whiteSpace='';
   const pic=L.mode==='slide'&&L.slide&&L.slide.media;
   if((L.mode==='media'&&L.media)||pic){showMedia(pic?{id:L.slide.media,kind:L.slide.media_kind||'image',fit:'contain',loop:false,muted:true,paused:false,stamp:L.slide.id}:L.media);txt.innerHTML='';ref.textContent='';return;}hideMedia();
@@ -4449,6 +4649,8 @@ button{font:inherit;color:inherit;cursor:pointer}
 .medc.dragging{opacity:.4}.medc.over{outline:3px dashed var(--acc);outline-offset:2px}.medc{cursor:grab}
 .medc.sel{border-color:var(--acc,#7c5cff)}.medc.on{border-color:#ff3b4e}.medc .live{position:absolute;top:6px;left:6px;background:#ff3b4e;color:#fff;font-size:10px;font-weight:700;padding:2px 6px;border-radius:6px}
 .medc .acts2{position:absolute;top:6px;right:6px;display:none;gap:4px}.medc:hover .acts2{display:flex}.medc:hover .kd{display:none}.medc .acts2 span{background:rgba(0,0,0,.72);color:#fff;font-size:13px;padding:2px 7px;border-radius:6px}.medc .acts2 span:hover{background:var(--acc)}
+.medc .cvb{position:absolute;left:6px;bottom:24px;background:#b8612a;color:#fff;font-size:11px;font-weight:600;padding:2px 7px;border-radius:6px}.medc .cvb.work{background:#3b6fd4}
+.bgvbox{border:1px solid var(--line);border-radius:12px;padding:10px 12px;margin:12px 0;background:rgba(124,92,255,.06)}.bgvbox b{display:block;margin-bottom:2px}.bgvbox.bad{border-color:#b8612a;background:rgba(184,97,42,.1)}
 .medc .kd{position:absolute;top:6px;right:6px;background:rgba(0,0,0,.65);color:#fff;font-size:10px;padding:2px 6px;border-radius:6px}
 .thprev{position:relative;aspect-ratio:16/9;container-type:size;overflow:hidden;display:flex;flex-direction:column;border-radius:10px;border:1px solid var(--line)}
 .thprev #thDim{position:absolute;inset:0}.thprev #thBox,.thprev #thRef{position:relative}.thprev #thBox{flex:1;min-height:0;display:flex;justify-content:center}
@@ -4677,6 +4879,11 @@ dialog input[type=text],dialog textarea,dialog select{width:100%;padding:9px 11p
  <div class="row" style="margin-top:10px"><button class="btn" id="medHide">Hide (blank screen)</button>
   <label class="kbd">Size <select id="medFit" class="sel"><option value="contain">Fit inside the screen</option><option value="cover">Fill the screen</option></select></label>
   <span id="medVid" class="row" style="display:none"><button class="btn sm" id="medPause">Pause</button><button class="btn sm" id="medRestart">Restart</button><label class="kbd"><input type="checkbox" id="medLoop"> repeat</label><label class="kbd"><input type="checkbox" id="medSound" checked> sound</label></span><span id="medMsg" class="kbd"></span></div>
+ <div class="bgvbox"><b>Video behind the words</b><span class="kbd">A looping video that plays behind scripture and song lyrics on our own Output screen. (It is not sent to ProPresenter.)</span>
+  <div class="row" style="margin-top:6px"><select id="bgvSel" class="sel" style="min-width:200px"></select><label class="kbd">Darken <input type="range" id="bgvDim" min="0" max="85" value="35" style="width:120px;vertical-align:middle"> <span id="bgvDimN">35%</span></label></div>
+  <div class="row"><label class="kbd"><input type="checkbox" id="bgvScr" checked> Scripture</label><label class="kbd"><input type="checkbox" id="bgvLy" checked> Song lyrics</label><label class="kbd"><input type="checkbox" id="bgvSl" checked> Other slides</label><label class="kbd"><input type="checkbox" id="bgvIdle"> Also when the screen is cleared</label></div>
+  <div id="bgvMsg" class="kbd"></div></div>
+ <div id="medConv" class="bgvbox hide"></div>
  <div id="medGrid" class="medgrid"></div>
  </div></section></div></div></div>
 </div>
@@ -5183,7 +5390,7 @@ function lyrGrid(){const sg=curSong();if(!sg){$('#lyrGrid').innerHTML='<div clas
   $('#lyrGrid').innerHTML=sg.slides.length?sg.slides.map((sl,i)=>sldThumb(sl,i,false,lyFlag)).join(''):'<div class="empty" style="padding:14px;grid-column:1/-1">This song has no words yet. Switch to <b>Edit</b>.</div>';
   $$('#lyrGrid .sld').forEach(c=>c.onclick=()=>showSong(sg.id,+c.dataset.i));}
 function lyrSave(){clearTimeout(LSAVE);LSAVE=setTimeout(async()=>{const sg=curSong();if(!sg)return;const r=await api('/api/song/save',{song:sg});if(r.ok){sg.slides=r.song.slides;lyrGrid();$('#lyMsg').textContent='Saved.';}else $('#lyMsg').textContent=r.error;},500);}
-function lyrForm(){const sg=curSong(),box=$('#lyrForm');if(!sg)return;const imgs=((ST.settings.media)||[]).filter(m=>m.kind==='image');const bgT=!sg.bg?'':(sg.bg[0]==='#'?'c':'m');
+function lyrForm(){const sg=curSong(),box=$('#lyrForm');if(!sg)return;const imgs=((ST.settings.media)||[]).filter(m=>m.kind==='image'||m.kind==='video');const bgT=!sg.bg?'':(sg.bg[0]==='#'?'c':'m');
   box.innerHTML=`<div class="two"><div><label class="l">Title</label><input type="text" id="lfTitle" class="lyrform-in" style="width:100%" value="${esc(sg.title)}"></div><div><label class="l">Author / copyright (optional)</label><input type="text" id="lfAuth" class="lyrform-in" style="width:100%" value="${esc(sg.author)}"></div></div>
   <div class="row"><button class="btn sm" id="lfPaste">Paste lyrics…</button><button class="btn sm" id="lfAddPart">+ Add part</button></div>
   <div id="lfPasteBox" class="hide"><textarea id="lfPasteTxt" rows="9" class="lyrform-in" style="width:100%" placeholder="Paste the whole song. Put a name line like Verse 1 or Chorus above each part, or just leave a blank line between parts. A part that appears again is reused automatically."></textarea><div class="row" style="margin-top:6px"><button class="btn pri sm" id="lfPasteGo">Make the parts</button><button class="btn sm" id="lfPasteX">Cancel</button></div></div>
@@ -5191,8 +5398,8 @@ function lyrForm(){const sg=curSong(),box=$('#lyrForm');if(!sg)return;const imgs
   <div class="two"><div><label class="l">Lines on one slide</label><select id="lfLines" class="sel">${[1,2,3,4,5,6,8].map(n=>`<option ${n===sg.lines?'selected':''}>${n}</option>`).join('')}</select></div><div><label class="l">Text size: <span id="lfSizeV">${sg.size}</span>%</label><input type="range" id="lfSize" min="50" max="200" step="5" value="${sg.size}"></div></div>
   <div class="two"><div><label class="l">Alignment</label><select id="lfAl" class="sel"><option value="">Theme</option><option value="left" ${sg.align==='left'?'selected':''}>Left</option><option value="center" ${sg.align==='center'?'selected':''}>Centred</option><option value="right" ${sg.align==='right'?'selected':''}>Right</option></select></div>
    <div><label class="l">Position</label><select id="lfVal" class="sel"><option value="">Theme</option><option value="top" ${sg.valign==='top'?'selected':''}>Top</option><option value="middle" ${sg.valign==='middle'?'selected':''}>Middle</option><option value="bottom" ${sg.valign==='bottom'?'selected':''}>Bottom</option></select></div></div>
-  <div class="two"><div><label class="l">Background</label><select id="lfBgT" class="sel"><option value="" ${bgT===''?'selected':''}>Theme</option><option value="c" ${bgT==='c'?'selected':''}>One colour</option><option value="m" ${bgT==='m'?'selected':''}>A picture</option></select></div>
-   <div>${bgT==='c'?`<label class="l">Colour</label><input type="color" id="lfBgC" value="${sg.bg}">`:bgT==='m'?`<label class="l">Picture</label><select id="lfBgM" class="sel">${imgs.map(m=>`<option value="${m.id}" ${'media:'+m.id===sg.bg?'selected':''}>${esc(m.name)}</option>`).join('')}</select>`:''}</div></div>
+  <div class="two"><div><label class="l">Background</label><select id="lfBgT" class="sel"><option value="" ${bgT===''?'selected':''}>Theme</option><option value="c" ${bgT==='c'?'selected':''}>One colour</option><option value="m" ${bgT==='m'?'selected':''}>A picture or video</option></select></div>
+   <div>${bgT==='c'?`<label class="l">Colour</label><input type="color" id="lfBgC" value="${sg.bg}">`:bgT==='m'?`<label class="l">Picture</label><select id="lfBgM" class="sel">${imgs.map(m=>`<option value="${m.id}" ${'media:'+m.id===sg.bg?'selected':''}>${esc(m.name)}${m.kind==='video'?' (video)':''}</option>`).join('')}</select>`:''}</div></div>
   <div class="two"><div><label class="l">Text colour</label><select id="lfColT" class="sel"><option value="" ${!sg.color?'selected':''}>Theme</option><option value="c" ${sg.color?'selected':''}>Choose…</option></select></div><div>${sg.color?`<label class="l">&nbsp;</label><input type="color" id="lfCol" value="${sg.color}">`:''}</div></div>
   <label class="l" style="color:var(--ink)"><input type="checkbox" id="lfCaps" ${sg.caps?'checked':''}> ALL CAPITALS</label><label class="l" style="color:var(--ink)"><input type="checkbox" id="lfBlank" ${sg.blank!==false?'checked':''}> Blank slide at the end of the song</label>
   <div class="row"><button class="btn pri sm" id="lfShow">Show live</button><button class="btn sm" id="lfDup">Duplicate song</button><button class="btn sm" id="lfDel">Delete song</button></div>`;
@@ -5225,11 +5432,11 @@ const curDeck=()=>DK.find(d=>d.id===CD)||null;
 async function sldOpen(){if(!ST){setTimeout(sldOpen,300);return;}const r=await api('/api/deck/list',{});if(r.ok){DK=r.decks;if(!curDeck())CD=DK.length?DK[0].id:null;sldRender(true);}}
 function sldFlag(sl){const l=ST&&ST.live;return l&&l.mode==='slide'&&l.slide&&l.slide.deck===CD&&l.slide.id===sl.id;}
 function sldThumb(sl,i,sel,fl){fl=fl||sldFlag;const t=themeOf(ST.settings),mu=id=>'/media/'+id+'?t='+T;let bg=themeBgCss(t,mu),col=t.color;
-  if(sl.bg){bg=sl.bg[0]==='#'?sl.bg:'url("'+mu(sl.bg.slice(6))+'") center/cover no-repeat, #000';}if(sl.color)col=sl.color;
+  let vtag='';if(sl.bg){if(sl.bg[0]==='#')bg=sl.bg;else if((medList().find(x=>x.id===sl.bg.slice(6))||{}).kind==='video'){bg='linear-gradient(135deg,#262a44,#0b0d18)';vtag='<span style="position:absolute;right:4px;top:3px;font-size:9px;opacity:.75;color:#fff">\u25b6 video</span>';}else bg='url("'+mu(sl.bg.slice(6))+'") center/cover no-repeat, #000';}if(sl.color)col=sl.color;
   const al=sl.align||t.align,va={top:'flex-start',middle:'center',bottom:'flex-end'}[sl.valign||'middle'];
   const inner=sl.media?`<img src="${mu(sl.media)}" style="width:100%;height:100%;object-fit:contain;display:block">`:`<div class="sx" style="color:${col};font-family:'${sl.font||t.font}',system-ui;font-weight:${t.weight};font-size:${(5.4*(sl.size||100)/100).toFixed(2)}cqw;text-align:${al};justify-content:${va};text-transform:${sl.caps?'uppercase':'none'}">${sl.head?`<div style="font-size:${(sl.hsize||130)/100}em;font-weight:700;margin-bottom:.25em;${sl.hfont?"font-family:'"+sl.hfont+"',system-ui;":''}${sl.hcolor?'color:'+sl.hcolor+';':''}">${esc(sl.head)}</div>`:''}${sl.text||!sl.head?`<div>${esc(sl.text)}</div>`:''}</div>`;
   const first=(sl.head||sl.text||'').split('\n')[0]||(sl.media?'Picture':'(empty)');
-  return `<div class="sld ${fl(sl)?'on':''} ${sel?'sel':''}" data-i="${i}"><div class="sth" style="background:${bg}">${inner}</div><span class="snum">${sl.label?esc(sl.label):i+1}</span>${fl(sl)?'<span class="live">LIVE</span>':''}<div class="slab">${esc(first)}</div></div>`;}
+  return `<div class="sld ${fl(sl)?'on':''} ${sel?'sel':''}" data-i="${i}"><div class="sth" style="background:${bg}">${inner}${vtag}</div><span class="snum">${sl.label?esc(sl.label):i+1}</span>${fl(sl)?'<span class="live">LIVE</span>':''}<div class="slab">${esc(first)}</div></div>`;}
 function sldRender(force){
   const d=curDeck(),l=ST&&ST.live,k=JSON.stringify([d,SMODE,SI,l&&l.mode==='slide'&&l.slide?[l.slide.deck,l.slide.id]:0,ST&&ST.settings.theme,ST&&ST.settings.themes,ST&&ST.settings.media]);if(!force&&k===SKEY)return;if(!force&&document.activeElement&&document.activeElement.closest&&document.activeElement.closest('#sldForm'))return;SKEY=k;
   $('#v-sld').classList.toggle('edit',SMODE==='e');$$('#sldMode button').forEach(b=>b.classList.toggle('on',b.dataset.m===SMODE));
@@ -5253,7 +5460,7 @@ function sldRender(force){
 function sldSave(){clearTimeout(SSAVE);SSAVE=setTimeout(async()=>{const d=curDeck();if(!d)return;const r=await api('/api/deck/save',{deck:d});if(!r.ok)$('#sldMsg').textContent=r.error;else $('#sldMsg').textContent='Saved.';},400);}
 function sldForm(){const d=curDeck(),sl=d&&d.slides[SI],box=$('#sldForm');if(!sl){box.innerHTML='<div class="empty">Add a slide to start editing.</div>';return;}
   sl.size=sl.size||100;sl.text=sl.text||'';
-  const imgs=((ST.settings.media)||[]).filter(m=>m.kind==='image'),opt=(sel)=>'<option value="">(none)</option>'+imgs.map(m=>`<option value="${m.id}" ${m.id===sel?'selected':''}>${esc(m.name)}</option>`).join('');
+  const imgs=((ST.settings.media)||[]).filter(m=>m.kind==='image'||m.kind==='video'),opt=(sel)=>'<option value="">(none)</option>'+imgs.map(m=>`<option value="${m.id}" ${m.id===sel?'selected':''}>${esc(m.name)}${m.kind==='video'?' (video)':''}</option>`).join('');
   const bgType=!sl.bg?'':(sl.bg[0]==='#'?'c':'m');
   const fopt=(cur)=>'<option value="">Theme font</option>'+FONTS.map(f=>`<option ${f===cur?'selected':''}>${f}</option>`).join('');sl.head=sl.head||'';sl.hsize=sl.hsize||130;
   box.innerHTML=`<div class="hbox"><label class="l">Heading (optional) &ndash; its own font and colour</label><textarea id="sfHead" rows="2" ${sl.media?'disabled':''} placeholder="e.g. Welcome">${esc(sl.head)}</textarea>
@@ -5261,7 +5468,7 @@ function sldForm(){const d=curDeck(),sl=d&&d.slides[SI],box=$('#sldForm');if(!sl
    <label class="l">Heading size: <span id="sfHSV">${sl.hsize}</span>% of body</label><input type="range" id="sfHS" min="60" max="250" step="5" value="${sl.hsize}"></div>
   <div><label class="l">Slide ${SI+1} body text</label><textarea id="sfText" rows="6" ${sl.media?'disabled':''}>${esc(sl.text)}</textarea></div><div><label class="l">Body font</label><select id="sfBF" class="sel">${fopt(sl.font)}</select></div>
   <div><label class="l">Or show a whole picture instead of text</label><select id="sfPic" class="sel">${opt(sl.media)}</select></div>
-  <div class="two"><div><label class="l">Background</label><select id="sfBgT" class="sel"><option value="" ${bgType===''?'selected':''}>Theme</option><option value="c" ${bgType==='c'?'selected':''}>One colour</option><option value="m" ${bgType==='m'?'selected':''}>A picture</option></select></div>
+  <div class="two"><div><label class="l">Background</label><select id="sfBgT" class="sel"><option value="" ${bgType===''?'selected':''}>Theme</option><option value="c" ${bgType==='c'?'selected':''}>One colour</option><option value="m" ${bgType==='m'?'selected':''}>A picture or video</option></select></div>
    <div id="sfBgW">${bgType==='c'?`<label class="l">Colour</label><input type="color" id="sfBgC" value="${sl.bg}">`:bgType==='m'?`<label class="l">Picture</label><select id="sfBgM" class="sel">${opt(sl.bg.slice(6))}</select>`:''}</div></div>
   <div class="two"><div><label class="l">Body text colour</label><select id="sfColT" class="sel"><option value="" ${!sl.color?'selected':''}>Theme</option><option value="c" ${sl.color?'selected':''}>Choose…</option></select></div><div>${sl.color?`<label class="l">&nbsp;</label><input type="color" id="sfCol" value="${sl.color}">`:''}</div></div>
   <div><label class="l">Text size: <span id="sfSizeV">${sl.size}</span>%</label><input type="range" id="sfSize" min="50" max="200" step="5" value="${sl.size}"></div>
@@ -5300,13 +5507,17 @@ $('#sldPasteGo').onclick=()=>{const d=curDeck();if(!d)return;const parts=$('#sld
 setInterval(()=>{if(!$('#v-sld').classList.contains('hide')&&ST)sldRender();},700);
 /* media library */
 let MSEL=null,MKEY='';
+const NEEDCONV=!document.createElement('video').canPlayType('video/mp4; codecs="avc1.42E01E"')||localStorage.getItem('sc-forceconv')==='1';   // this window cannot play H.264 (.mp4)
 const medList=()=>(ST&&ST.settings.media)||[];
+const medUnplayable=m=>m.kind==='video'&&NEEDCONV&&m.ext!=='.webm';
+function convText(m){if(m.conv==='queued')return 'Waiting to convert\u2026';if(m.conv==='running')return 'Converting '+(m.pct||0)+'%';if(m.conv==='failed')return "Couldn't convert";return medUnplayable(m)?"Can't play here":'';}
 const medLive=()=>ST&&ST.live.mode==='media'&&ST.live.media?ST.live.media:null;
 let MDRAG=null;
 async function medMove(from,to){const ids=medList().map(m=>m.id),fi=ids.indexOf(from),ti=ids.indexOf(to);if(fi<0||ti<0)return;ids.splice(fi,1);ids.splice(ti,0,from);await api('/api/media/order',{ids});}
 function medRender(force){
-  const L=medLive(),k=JSON.stringify([medList(),L&&L.id,L&&L.paused,MSEL]);if(!force&&k===MKEY)return;MKEY=k;
-  $('#medGrid').innerHTML=medList().length?medList().map(m=>`<div class="medc ${m.id===MSEL?'sel':''} ${L&&L.id===m.id?'on':''}" data-id="${m.id}">${m.kind==='video'?`<video muted preload="metadata" src="/media/${m.id}?t=${T}#t=0.4"></video>`:`<img loading="lazy" src="/media/${m.id}?t=${T}">`}${L&&L.id===m.id?'<span class="live">ON SCREEN</span>':''}<span class="kd">${m.kind==='video'?'VIDEO':'PICTURE'}</span><span class="acts2"><span data-a="left" title="Move earlier">\u25c0</span><span data-a="right" title="Move later">\u25b6</span><span data-a="pin" title="Pin to the Board">\u2606</span><span data-a="ren" title="Rename">\u270e</span><span data-a="del" title="Delete">\u2715</span></span><div class="nm">${esc(m.name)}</div></div>`).join(''):'<div class="empty" style="padding:14px;grid-column:1/-1">Nothing here yet. Choose pictures or videos above.</div>';
+  const L=medLive();bgvSync();medConvInfo();$$('#medGrid .cvb').forEach(b=>{const m=medList().find(x=>x.id===b.dataset.id);if(m){b.textContent=convText(m);}});
+  const k=JSON.stringify([medList().map(m=>[m.id,m.name,m.kind,m.ext,m.conv||'',m.pct?1:0]),L&&L.id,L&&L.paused,MSEL]);if(!force&&k===MKEY)return;MKEY=k;
+  $('#medGrid').innerHTML=medList().length?medList().map(m=>`<div class="medc ${m.id===MSEL?'sel':''} ${L&&L.id===m.id?'on':''}" data-id="${m.id}">${m.kind==='video'?`<video muted preload="metadata" src="/media/${m.id}?t=${T}#t=0.4"></video>`:`<img loading="lazy" src="/media/${m.id}?t=${T}">`}${L&&L.id===m.id?'<span class="live">ON SCREEN</span>':''}${convText(m)?`<span class="cvb ${m.conv==='running'||m.conv==='queued'?'work':''}" data-id="${m.id}" title="${esc(m.err||'')}">${convText(m)}</span>`:''}<span class="kd">${m.kind==='video'?'VIDEO':'PICTURE'}</span><span class="acts2"><span data-a="left" title="Move earlier">\u25c0</span><span data-a="right" title="Move later">\u25b6</span><span data-a="pin" title="Pin to the Board">\u2606</span><span data-a="ren" title="Rename">\u270e</span><span data-a="del" title="Delete">\u2715</span></span><div class="nm">${esc(m.name)}</div></div>`).join(''):'<div class="empty" style="padding:14px;grid-column:1/-1">Nothing here yet. Choose pictures or videos above.</div>';
   $$('#medGrid .medc').forEach(c=>c.onclick=e=>{const a=e.target.dataset&&e.target.dataset.a;MSEL=c.dataset.id;if(a){medAct(a,c.dataset.id);return;}medRender(true);medShowNow();});
   $$('#medGrid .medc').forEach(c=>{c.draggable=true;
     c.ondragstart=e=>{MDRAG=c.dataset.id;e.dataTransfer.effectAllowed='move';e.dataTransfer.setData('text/plain',MDRAG);c.classList.add('dragging');};
@@ -5317,18 +5528,31 @@ function medRender(force){
   const vid=L&&L.kind==='video';$('#medVid').style.display=vid?'flex':'none';$('#medPause').textContent=vid&&L.paused?'Play':'Pause';
 }
 async function medUpload(files){const out=[];let i=0;for(const f of files){i++;$('#medBusy').textContent='Adding '+i+' of '+files.length+': '+f.name+'…';
-  const r=await fetch('/api/media/upload?name='+encodeURIComponent(f.name)+'&t='+T,{method:'POST',headers:{'X-Token':T},body:f}).then(r=>r.json()).catch(()=>({ok:false,error:'Upload failed.'}));
+  const r=await fetch('/api/media/upload?name='+encodeURIComponent(f.name)+'&conv='+(NEEDCONV?1:0)+'&t='+T,{method:'POST',headers:{'X-Token':T},body:f}).then(r=>r.json()).catch(()=>({ok:false,error:'Upload failed.'}));
   if(r.ok){out.push(r.item);}else alert(f.name+': '+r.error);}
   $('#medBusy').textContent=out.length?'Added '+out.length+'.':'';return out;}
 
 $('#medFile').onchange=async e=>{const it=await medUpload([...e.target.files]);e.target.value='';if(it.length)MSEL=it[0].id;setTimeout(()=>medRender(true),300);};
-async function medShowNow(){const m=medList().find(x=>x.id===MSEL);if(!m)return;const r=await api('/api/media/show',{id:m.id,fit:$('#medFit').value,loop:$('#medLoop').checked,muted:!$('#medSound').checked});$('#medMsg').textContent=r.ok?'':r.error;}
+async function medShowNow(){const m=medList().find(x=>x.id===MSEL);if(!m)return;
+  if(medUnplayable(m)){$('#medMsg').textContent=m.conv==='running'||m.conv==='queued'?'This video is still being converted. It can be shown in a moment.':"This video can't play in this window yet. Use the Convert button above first.";return;}const r=await api('/api/media/show',{id:m.id,fit:$('#medFit').value,loop:$('#medLoop').checked,muted:!$('#medSound').checked});$('#medMsg').textContent=r.ok?'':r.error;}
 async function medAct(a,id){const m=medList().find(x=>x.id===id);if(!m)return;
   if(a==='left'||a==='right'){const ids=medList().map(x=>x.id),i=ids.indexOf(id),j=a==='left'?i-1:i+1;if(j<0||j>=ids.length)return;[ids[i],ids[j]]=[ids[j],ids[i]];await api('/api/media/order',{ids});return;}
   if(a==='ren'){const n=prompt('New name',m.name);if(n)await api('/api/media/rename',{id,name:n});}
   else if(a==='del'){if(confirm('Delete "'+m.name+'" from the library?')){await api('/api/media/delete',{id});MSEL=null;}}
   else{const r=await api('/api/board',{op:'get'});const x=await api('/api/board',{op:'save',tiles:(r.tiles||[]).concat([{label:m.name,action:{type:'app_media',id,name:m.name,loop:$('#medLoop').checked}}])});$('#medMsg').textContent=x.ok?'Pinned "'+m.name+'" to the Board.':x.error;}}
 $('#medHide').onclick=()=>api('/api/display',{mode:'blank'});
+function medConvInfo(){const box=$('#medConv');if(!box||!ST)return;const L=medList(),work=L.filter(m=>m.conv==='running'||m.conv==='queued'),bad=L.filter(m=>medUnplayable(m)&&!m.conv),fail=L.filter(m=>m.conv==='failed');
+  let t='';if(work.length)t='Converting '+work.length+' video'+(work.length>1?'s':'')+' so this window can play '+(work.length>1?'them':'it')+'. It takes about as long as the video lasts. You can keep working.';
+  else if(bad.length)t=bad.length+' video'+(bad.length>1?'s':'')+" can't play in this window yet. "+(ST.ffok?'<button class="btn sm pri" id="medConvGo">Convert '+(bad.length>1?'them':'it')+'</button>':'The video converter (ffmpeg) was not found, so they cannot be converted. Install ffmpeg, or start the app with the "browser window" shortcut.');
+  else if(fail.length)t=fail.length+" video"+(fail.length>1?'s':'')+" couldn't be converted: "+esc(fail[0].err||'unknown problem');
+  const k=t;if(box.dataset.k!==k){box.dataset.k=k;box.innerHTML=t;box.classList.toggle('hide',!t);box.classList.toggle('bad',!work.length&&!bad.length&&fail.length>0);const g=$('#medConvGo');if(g)g.onclick=async()=>{g.disabled=true;const r=await api('/api/media/convert',{});if(!r.ok)$('#medMsg').textContent=r.error;};}}
+function bgvSave(){clearTimeout(bgvSave.t);bgvSave.t=setTimeout(async()=>{const r=await api('/api/bgvideo',{id:$('#bgvSel').value,dim:+$('#bgvDim').value,scripture:$('#bgvScr').checked,lyrics:$('#bgvLy').checked,slides:$('#bgvSl').checked,idle:$('#bgvIdle').checked});$('#bgvMsg').textContent=r.ok?'':r.error;},120);}
+function bgvSync(){if(!ST)return;const BV=ST.settings.bgvideo||{},sel=$('#bgvSel');if(!sel)return;
+  const vids=medList().filter(m=>m.kind==='video'),k=JSON.stringify([vids.map(v=>[v.id,v.name,v.ext,v.conv||'']),BV.id||'']);
+  if(sel.dataset.k!==k&&document.activeElement!==sel){sel.dataset.k=k;sel.innerHTML='<option value="">(none)</option>'+vids.map(v=>{const bad=medUnplayable(v);return `<option value="${v.id}" ${bad?'disabled':''} ${v.id===BV.id?'selected':''}>${esc(v.name)}${bad?(v.conv==='running'||v.conv==='queued'?' (converting\u2026)':' (convert first)'):''}</option>`;}).join('');sel.value=BV.id||'';}
+  const ae=document.activeElement;if(ae!==$('#bgvDim')){$('#bgvDim').value=BV.dim!=null?BV.dim:35;}$('#bgvDimN').textContent=$('#bgvDim').value+'%';
+  [['#bgvScr','scripture',true],['#bgvLy','lyrics',true],['#bgvSl','slides',true],['#bgvIdle','idle',false]].forEach(([id,key,def])=>{if(ae!==$(id))$(id).checked=BV[key]!=null?!!BV[key]:def;});}
+['#bgvSel','#bgvScr','#bgvLy','#bgvSl','#bgvIdle'].forEach(id=>$(id).onchange=bgvSave);$('#bgvDim').oninput=()=>{$('#bgvDimN').textContent=$('#bgvDim').value+'%';bgvSave();};
 $('#medPause').onclick=()=>{const L=medLive();api('/api/media/ctl',{op:L&&L.paused?'play':'pause'}).then(r=>{if(!r.ok)$('#medMsg').textContent=r.error;});};
 $('#medRestart').onclick=()=>api('/api/media/ctl',{op:'restart'}).then(r=>{if(!r.ok)$('#medMsg').textContent=r.error;});
 $('#medFit').onchange=()=>{if(medLive())api('/api/media/ctl',{op:'fit',value:$('#medFit').value});};

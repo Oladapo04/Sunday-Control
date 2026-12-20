@@ -35,6 +35,29 @@ jobs:
       - name: Build the app
         run: python build/build.py
 
+      # The window's browser engine cannot play H.264 (.mp4) video, so the app converts videos to WebM with ffmpeg.
+      # If this step fails the app is still built; it then tells people the converter is missing.
+      - name: Add the video converter (ffmpeg, LGPL build)
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $url = "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-lgpl.zip"
+          Invoke-WebRequest $url -OutFile ffmpeg.zip
+          Expand-Archive ffmpeg.zip -DestinationPath ffmpeg_tmp
+          $src = Get-ChildItem ffmpeg_tmp -Directory | Select-Object -First 1
+          $dst = "dist\Sunday_Control\ffmpeg"
+          New-Item -ItemType Directory -Force $dst | Out-Null
+          Copy-Item "$($src.FullName)\bin\ffmpeg.exe" $dst
+          Get-ChildItem $src.FullName -Filter "LICENSE*" | Copy-Item -Destination $dst
+          # prove it can really make a WebM before shipping it
+          & "$dst\ffmpeg.exe" -y -loglevel error -f lavfi -i "testsrc=d=1:s=320x180:r=15" -c:v libvpx-vp9 -deadline realtime test.webm
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path test.webm)) {
+            Remove-Item -Recurse -Force $dst
+            Write-Warning "ffmpeg could not make a WebM video, so it was left out."
+            exit 1
+          }
+          Write-Host "ffmpeg added: $((Get-Item "$dst\ffmpeg.exe").Length / 1MB) MB"
+
       - name: Check the built-in browser engine was packed
         shell: pwsh
         run: |

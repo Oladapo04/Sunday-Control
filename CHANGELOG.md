@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.1.0
+- **Video behind the words.** Pick a looping video in the Media tab and it plays behind scripture, song lyrics and other slides on the Output screen. Choose what it shows behind, how dark it is, and whether it also plays when the screen is cleared. A song or slide can also use its own video as its background.
+- **Videos now play in the app window.** The built-in browser engine cannot play H.264 (.mp4) video, so videos are converted to WebM automatically when you add them (the Windows download includes the converter). Videos you added earlier have a Convert button in the Media tab.
+- Words get a soft shadow when a video is behind them so they stay readable.
+
 ## 1.0.3
 - Pop-up questions now use the app's own "Sunday Control" dialog instead of the standard web one with the long address in its title (1.0.2 fell back to the standard one on some PCs).
 
