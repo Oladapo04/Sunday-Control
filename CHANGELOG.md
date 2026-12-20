@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.0.1
+- Fixed pop-up questions ("Delete this song?" and similar) showing dark text on a dark background in the app window. They now use a normal, readable dialog titled "Sunday Control".
+
 ## 1.0.0
 - First public release as a standalone Windows app with its own built-in browser engine (no Edge, Chrome or internet needed).
 - Scripture, service timer, ProPresenter link, slides, song lyrics, camera and sound input, quotes, sermon transcription, media library, phone remote.

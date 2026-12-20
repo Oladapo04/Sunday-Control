@@ -42,7 +42,7 @@ import urllib.error
 import urllib.request
 from urllib.parse import parse_qs, quote, urlparse
 
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.0.1"
 _DATA_ROOT = os.environ.get("APPDATA") or os.path.join(os.path.expanduser("~"), ".config")
 APP_DIR = os.path.join(_DATA_ROOT, "Sunday Control")
 _OLD_DIR = os.path.join(_DATA_ROOT, "CHOP Generator", "Sunday Control")      # where earlier versions kept their files
@@ -3801,7 +3801,7 @@ def run_qt(url):
         from PySide6.QtGui import QIcon
         from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile, QWebEngineSettings
         from PySide6.QtWebEngineWidgets import QWebEngineView
-        from PySide6.QtWidgets import QApplication, QFileDialog, QMainWindow, QMessageBox
+        from PySide6.QtWidgets import QApplication, QFileDialog, QInputDialog, QMainWindow, QMessageBox
     except Exception:                                                       # noqa: BLE001
         return False
     started = False
@@ -3835,6 +3835,22 @@ def run_qt(url):
         class Page(QWebEnginePage):
             def createWindow(self, _kind):                                  # the Output / Stage / Remote windows
                 return make_window(None, popup=True).page()
+
+            # the page's own confirm/alert/prompt boxes: plain system look, titled "Sunday Control" (not the long web address)
+            def _owner(self):
+                v = self.view()
+                return v.window() if v is not None else None
+
+            def javaScriptConfirm(self, _origin, msg):
+                yes = QMessageBox.StandardButton.Yes
+                return QMessageBox.question(self._owner(), "Sunday Control", msg, yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No) == yes
+
+            def javaScriptAlert(self, _origin, msg):
+                QMessageBox.information(self._owner(), "Sunday Control", msg)
+
+            def javaScriptPrompt(self, _origin, msg, default):
+                text, ok = QInputDialog.getText(self._owner(), "Sunday Control", msg, text=default)
+                return ok, text
 
         def allow(page, origin, feature):
             local = origin.host() in ("127.0.0.1", "localhost")
@@ -3885,7 +3901,7 @@ def run_qt(url):
             view.setPage(page)
             settings_on(page)
             w.setCentralWidget(view)
-            w.setStyleSheet("background:#0b0d14")
+            w.setStyleSheet("QMainWindow{background:#0b0d14}")        # only the window itself: a bare rule would turn every pop-up dark-on-dark
             w.resize(1500, 920) if not popup else w.resize(1100, 640)
             if not popup:
                 w.setMinimumSize(1000, 640)
