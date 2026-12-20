@@ -43,7 +43,7 @@ import urllib.error
 import urllib.request
 from urllib.parse import parse_qs, quote, urlparse
 
-APP_VERSION = "1.1.0"
+APP_VERSION = "1.1.1"
 _DATA_ROOT = os.environ.get("APPDATA") or os.path.join(os.path.expanduser("~"), ".config")
 APP_DIR = os.path.join(_DATA_ROOT, "Sunday Control")
 _OLD_DIR = os.path.join(_DATA_ROOT, "CHOP Generator", "Sunday Control")      # where earlier versions kept their files
@@ -4085,6 +4085,8 @@ def run_qt(url):
                     self.setWindowIcon(icon)
 
             def closeEvent(self, ev):
+                if not self.is_main and self in windows:
+                    windows.remove(self)                                     # a closed pop-up is really gone, so "Output" can open a new one
                 if self.is_main:
                     ans = QMessageBox.question(self, "Sunday Control", "Close Sunday Control? The output screen will go blank.")
                     if ans != QMessageBox.StandardButton.Yes:
@@ -4095,6 +4097,9 @@ def run_qt(url):
 
         def make_window(target, popup=False):
             w = Win(main=not popup)
+            if popup:
+                with contextlib.suppress(Exception):
+                    w.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)   # closing it destroys it (otherwise it only hides)
             view = QWebEngineView(w)
             page = Page(profile, view)
             view.setPage(page)
@@ -4111,6 +4116,8 @@ def run_qt(url):
                 page.featurePermissionRequested.connect(lambda origin, feat, p=page: allow(p, origin, feat))
             page.titleChanged.connect(lambda t, win=w: win.setWindowTitle(t or "Sunday Control"))
             page.geometryChangeRequested.connect(lambda r, win=w: win.resize(r.size()))
+            with contextlib.suppress(Exception):
+                page.windowCloseRequested.connect(w.close)                  # window.close() from the page
 
             def fullscreen(req, win=w):                                      # double-click on the output screen
                 req.accept()
