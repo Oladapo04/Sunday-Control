@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.0
+- New **Lower thirds** tab: show a name and title bar over the Output screen (scripture, lyrics, slides, video or blank). Save a list of people, choose one of three looks, a colour, the position and size, and have it hide by itself after a few seconds (or stay until you hide it).
+- For livestreams: a see-through address (`/output?lt=only`) that you can add to OBS as a Browser source. It shows only the lower third.
+
 ## 1.2.0
 - New: a "new version is ready" notice, like ProPresenter's. A blue bar appears at the top with **Download update**, **What's new**, **Later** and **Skip this version**. The app checks GitHub quietly (about 25 seconds after start, then every 12 hours). It only reads the newest release number, never installs anything by itself, and does nothing when offline.
 - Settings → General → Updates: shows your version, a **Check now** button and a switch to turn the notice off.

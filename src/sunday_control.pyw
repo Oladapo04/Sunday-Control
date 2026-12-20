@@ -43,7 +43,7 @@ import urllib.error
 import urllib.request
 from urllib.parse import parse_qs, quote, urlparse
 
-APP_VERSION = "1.2.0"
+APP_VERSION = "1.3.0"
 _DATA_ROOT = os.environ.get("APPDATA") or os.path.join(os.path.expanduser("~"), ".config")
 APP_DIR = os.path.join(_DATA_ROOT, "Sunday Control")
 _OLD_DIR = os.path.join(_DATA_ROOT, "CHOP Generator", "Sunday Control")      # where earlier versions kept their files
@@ -756,6 +756,116 @@ def media_cleanup():
     for f in glob.glob(os.path.join(MEDIA_DIR, "*.conv.webm")):
         with contextlib.suppress(OSError):
             os.remove(f)
+
+
+# ---- lower thirds: a name / title bar over the Output screen ------------------
+LT = {"on": False, "l1": "", "l2": "", "id": "", "n": 0}
+LT_DEF = {"items": [], "style": "bar", "accent": "#6d5dfc", "pos": "left", "size": 100, "hold": 8}
+
+
+def lt_cfg():
+    c = dict(LT_DEF)
+    v = SETTINGS.get("lt")
+    if isinstance(v, dict):
+        c.update(v)
+    if not isinstance(c.get("items"), list):
+        c["items"] = []
+    return c
+
+
+def _lt_store(c):
+    SETTINGS["lt"] = c
+    _write(SETTINGS_PATH, SETTINGS)
+
+
+def _lt_auto(n):
+    with LOCK:
+        if LT["on"] and LT["n"] == n:
+            LT["on"] = False
+            bump()
+
+
+def api_lt_save(req):
+    l1 = str(req.get("l1") or "").strip()[:120]
+    l2 = str(req.get("l2") or "").strip()[:160]
+    if not l1 and not l2:
+        raise ValueError("Type a name or a title first.")
+    with LOCK:
+        c = lt_cfg()
+        iid = str(req.get("id") or "")
+        it = next((x for x in c["items"] if x.get("id") == iid), None) if iid else None
+        if it:
+            it.update(l1=l1, l2=l2)
+        else:
+            it = {"id": uuid.uuid4().hex[:8], "l1": l1, "l2": l2}
+            c["items"].append(it)
+        _lt_store(c)
+        if LT["on"] and LT["id"] == it["id"]:
+            LT.update(l1=l1, l2=l2)
+        bump()
+    return {"ok": True, "id": it["id"]}
+
+
+def api_lt_delete(req):
+    iid = str(req.get("id") or "")
+    with LOCK:
+        c = lt_cfg()
+        c["items"] = [x for x in c["items"] if x.get("id") != iid]
+        _lt_store(c)
+        if LT["id"] == iid and LT["on"]:
+            LT["on"] = False
+        bump()
+    return {"ok": True}
+
+
+def api_lt_show(req):
+    with LOCK:
+        c = lt_cfg()
+        iid = str(req.get("id") or "")
+        if iid:
+            it = next((x for x in c["items"] if x.get("id") == iid), None)
+            if not it:
+                raise ValueError("That one is not in the list any more.")
+            l1, l2 = it["l1"], it["l2"]
+        else:
+            l1 = str(req.get("l1") or "").strip()[:120]
+            l2 = str(req.get("l2") or "").strip()[:160]
+            if not l1 and not l2:
+                raise ValueError("Type a name or a title first.")
+        LT.update(on=True, l1=l1, l2=l2, id=iid, n=LT["n"] + 1)
+        hold = max(0, min(120, int(c.get("hold") or 0)))
+        if hold:
+            t = threading.Timer(hold, _lt_auto, args=(LT["n"],))
+            t.daemon = True
+            t.start()
+        bump()
+    return {"ok": True}
+
+
+def api_lt_hide(req):
+    with LOCK:
+        LT["on"] = False
+        LT["n"] += 1
+        bump()
+    return {"ok": True}
+
+
+def api_lt_style(req):
+    with LOCK:
+        c = lt_cfg()
+        if req.get("style") in ("bar", "box", "clean"):
+            c["style"] = req["style"]
+        if re.fullmatch(r"#[0-9a-fA-F]{6}", str(req.get("accent") or "")):
+            c["accent"] = req["accent"]
+        if req.get("pos") in ("left", "center", "right"):
+            c["pos"] = req["pos"]
+        if "size" in req:
+            c["size"] = max(60, min(160, int(req["size"])))
+        if "hold" in req:
+            c["hold"] = max(0, min(120, int(req["hold"])))
+        _lt_store(c)
+        bump()
+    return {"ok": True}
 
 
 # ---- "a new version is out" notice (like ProPresenter's) --------------------
@@ -2117,7 +2227,7 @@ def api_lan(req):
 def snapshot(role):
     with LOCK:
         snap = {"v": VER[0], "now": time.time(), "live": dict(LIVE), "queue": list(QUEUE),
-                "camstat": dict(CAMSTAT), "qv": QV[0], "sv": SV[0], "timer": dict(TIMER), "runsheet": dict(RUNSHEET), "settings": dict(SETTINGS), "ffok": bool(ffmpeg_path()), "update": update_public(), "recent": list(RECENT), "pp": pp_public(), "events": list(EVENTS),
+                "camstat": dict(CAMSTAT), "qv": QV[0], "sv": SV[0], "timer": dict(TIMER), "runsheet": dict(RUNSHEET), "settings": dict(SETTINGS), "ffok": bool(ffmpeg_path()), "update": update_public(), "lt": dict(LT), "recent": list(RECENT), "pp": pp_public(), "events": list(EVENTS),
                 "bible": {"loaded": BIBLE.loaded, "name": BIBLE.abbr or BIBLE.name, "verses": BIBLE.count, "books": len(BIBLE.books),
                           "active": ACTIVE["id"], "compare": ACTIVE["compare"],
                           "versions": [{"id": x.id, "abbr": x.abbr, "name": x.name, "verses": x.count, "books": len(x.books)}
@@ -3680,7 +3790,7 @@ def api_pp(req):
 MASTER_POST = {"/api/lookup": api_lookup, "/api/show": api_show, "/api/queue/add": api_queue_add,
                "/api/queue/edit": api_queue_edit, "/api/step": api_step, "/api/display": api_display,
                "/api/scale": api_scale, "/api/settings": api_settings, "/api/goto": api_goto, "/api/pp": api_pp, "/api/search": api_search,
-               "/api/board": api_board, "/api/bgvideo": api_bgvideo, "/api/update": api_update, "/api/media/convert": api_media_convert, "/api/sermon/get": api_sermon_get, "/api/sermon/settings": api_sermon_settings, "/api/sermon/find": api_sermon_find, "/api/sermon/check": api_sermon_check, "/api/sermon/mic": api_sermon_mic, "/api/sermon/clear": api_sermon_clear, "/api/sermon/dismiss": api_sermon_dismiss, "/api/sermon/send": api_sermon_send, "/api/sermon/note": api_sermon_note, "/api/quote/add": api_quote_add, "/api/quote/list": api_quote_list, "/api/quote/edit": api_quote_edit, "/api/quote/show": api_quote_show, "/api/quote/ppclear": api_quote_ppclear, "/api/cam": api_cam, "/api/cam/report": api_cam_report, "/api/song/list": api_song_list, "/api/song/save": api_song_save, "/api/song/delete": api_song_delete, "/api/song/setlist": api_song_setlist, "/api/deck/list": api_deck_list, "/api/deck/save": api_deck_save, "/api/deck/delete": api_deck_delete, "/api/deck/show": api_deck_show, "/api/media/rename": api_media_rename, "/api/media/order": api_media_order, "/api/media/delete": api_media_delete, "/api/media/show": api_media_show, "/api/media/ctl": api_media_ctl, "/api/theme/save": api_theme_save, "/api/theme/delete": api_theme_delete, "/api/plan/clear": api_plan_clear, "/api/plan/preview": api_plan_preview, "/api/plan/apply": api_plan_apply, "/api/bible/set": api_bible_set, "/api/bible/remove": api_bible_remove, "/api/extract": api_extract, "/api/runsheet": api_runsheet,
+               "/api/board": api_board, "/api/bgvideo": api_bgvideo, "/api/update": api_update, "/api/lt/save": api_lt_save, "/api/lt/delete": api_lt_delete, "/api/lt/show": api_lt_show, "/api/lt/hide": api_lt_hide, "/api/lt/style": api_lt_style, "/api/media/convert": api_media_convert, "/api/sermon/get": api_sermon_get, "/api/sermon/settings": api_sermon_settings, "/api/sermon/find": api_sermon_find, "/api/sermon/check": api_sermon_check, "/api/sermon/mic": api_sermon_mic, "/api/sermon/clear": api_sermon_clear, "/api/sermon/dismiss": api_sermon_dismiss, "/api/sermon/send": api_sermon_send, "/api/sermon/note": api_sermon_note, "/api/quote/add": api_quote_add, "/api/quote/list": api_quote_list, "/api/quote/edit": api_quote_edit, "/api/quote/show": api_quote_show, "/api/quote/ppclear": api_quote_ppclear, "/api/cam": api_cam, "/api/cam/report": api_cam_report, "/api/song/list": api_song_list, "/api/song/save": api_song_save, "/api/song/delete": api_song_delete, "/api/song/setlist": api_song_setlist, "/api/deck/list": api_deck_list, "/api/deck/save": api_deck_save, "/api/deck/delete": api_deck_delete, "/api/deck/show": api_deck_show, "/api/media/rename": api_media_rename, "/api/media/order": api_media_order, "/api/media/delete": api_media_delete, "/api/media/show": api_media_show, "/api/media/ctl": api_media_ctl, "/api/theme/save": api_theme_save, "/api/theme/delete": api_theme_delete, "/api/plan/clear": api_plan_clear, "/api/plan/preview": api_plan_preview, "/api/plan/apply": api_plan_apply, "/api/bible/set": api_bible_set, "/api/bible/remove": api_bible_remove, "/api/extract": api_extract, "/api/runsheet": api_runsheet,
                "/api/timer": api_timer, "/api/lan": api_lan}
 REMOTE_POST = {"/api/pp", "/api/search", "/api/bible/set", "/api/lookup", "/api/show", "/api/queue/add", "/api/queue/edit", "/api/step", "/api/display",
                "/api/scale", "/api/timer"}
@@ -3790,7 +3900,7 @@ class Handler(BaseHTTPRequestHandler):
         tok = TOKEN if role == "master" else REMOTE_TOKEN
         pages = {"/": PAGE_CONTROL, "/output": PAGE_OUTPUT, "/stage": PAGE_STAGE, "/remote": PAGE_REMOTE}
         if u.path in pages and (u.path != "/" or role == "master"):
-            return self._send(200, pages[u.path].replace("__COMMON__", COMMON_JS).replace("__TOKEN__", tok),
+            return self._send(200, pages[u.path].replace("__COMMON__", COMMON_JS).replace("__LTCSS__", LT_CSS).replace("__TOKEN__", tok),
                               "text/html; charset=utf-8")
         if u.path == "/ping":
             q = parse_qs(u.query)
@@ -4338,7 +4448,27 @@ def main():
 # =============================================================================
 #  5. THE PAGES
 # =============================================================================
+LT_CSS = r"""
+.ltroot{--u:10px;--lta:#6d5dfc;--lts:1;display:flex;box-sizing:border-box;pointer-events:none;font-family:"Segoe UI",system-ui,Arial,sans-serif;position:absolute;left:0;right:0;bottom:7%;padding:0 6%}
+#lt.ltroot{position:fixed;bottom:7vmin;padding:0 6vmin;z-index:8}
+.ltroot.l{justify-content:flex-start}.ltroot.c{justify-content:center;text-align:center}.ltroot.r{justify-content:flex-end;text-align:right}
+.ltb{max-width:82%;color:#fff;opacity:0;transform:translateY(calc(var(--u)*4));transition:transform .5s cubic-bezier(.2,.8,.2,1),opacity .4s;padding:calc(var(--u)*1.4*var(--lts)) calc(var(--u)*3*var(--lts))}
+.ltroot.on .ltb{opacity:1;transform:none}
+.lt1{font-weight:700;font-size:calc(var(--u)*4.6*var(--lts));line-height:1.15}
+.lt2{font-size:calc(var(--u)*3*var(--lts));opacity:.9;margin-top:calc(var(--u)*.4*var(--lts));line-height:1.2}
+.s-bar{background:rgba(8,10,18,.85);border-left:calc(var(--u)*1.1*var(--lts)) solid var(--lta)}
+.ltroot.r .s-bar{border-left:0;border-right:calc(var(--u)*1.1*var(--lts)) solid var(--lta)}
+.s-box{background:var(--lta)}
+.s-clean{padding-left:0;padding-right:0;text-shadow:0 calc(var(--u)*.2) calc(var(--u)*1.2) rgba(0,0,0,.9),0 0 calc(var(--u)*.4) rgba(0,0,0,.8)}
+.s-clean .lt1{display:inline-block;border-bottom:calc(var(--u)*.55*var(--lts)) solid var(--lta);padding-bottom:calc(var(--u)*.3)}
+"""
+
 COMMON_JS = r"""
+function ltBuild(root,l1,l2,c,u){
+  root.className='ltroot '+({left:'l',center:'c',right:'r'}[c.pos]||'l')+(root.classList.contains('on')?' on':'');
+  root.style.setProperty('--lta',c.accent||'#6d5dfc');root.style.setProperty('--lts',(c.size||100)/100);root.style.setProperty('--u',u+'px');
+  root.innerHTML='<div class="ltb s-'+(c.style||'bar')+'"><div class="lt1">'+esc(l1)+'</div>'+(l2?'<div class="lt2">'+esc(l2)+'</div>':'')+'</div>';
+}
 const THEME_DEF={bgType:'color',bg:'#000000',bg2:'#1a1a40',angle:160,bgImage:'',dim:0.35,color:'#ffffff',font:'Segoe UI',weight:500,italic:false,caps:false,shadow:false,outline:0,outlineColor:'#000000',lineH:1.25,valign:'middle',align:'center',padX:6,padY:5,maxSize:16,refShow:true,refColor:'#ffffff',refSize:3.6,refPos:'br'};
 const BUILTIN_THEMES=[{id:'dark',name:'White on black',builtin:1},{id:'navy',name:'White on navy',bg:'#0b1f4d',builtin:1},{id:'light',name:'Dark on white',bg:'#ffffff',color:'#111111',refColor:'#111111',builtin:1},
  {id:'royal',name:'Gold on deep blue',bgType:'gradient',bg:'#0a1740',bg2:'#1b0f3a',color:'#ffe9a8',refColor:'#f5c542',shadow:true,builtin:1},
@@ -4402,14 +4532,27 @@ body.vbg #txt,body.vbg #ref{text-shadow:0 .25vmin 1.6vmin rgba(0,0,0,.8),0 0 .6v
 #dim{position:fixed;inset:0;z-index:0;pointer-events:none}#box,#ref{position:relative;z-index:1}
 #med{position:fixed;inset:0;z-index:5;background:#000;display:none}
 #cam{position:fixed;z-index:6;background:#000;display:none;border-radius:1vmin;box-shadow:0 .5vmin 3vmin rgba(0,0,0,.6)}body.black #cam{visibility:hidden}
+__LTCSS__
+body.ltonly{background:transparent!important}body.ltonly #box,body.ltonly #ref,body.ltonly #bgv,body.ltonly #dim,body.ltonly #med,body.ltonly #cam,body.ltonly #hint{display:none!important}
 #hint{position:fixed;z-index:9;left:50%;bottom:4vh;transform:translateX(-50%);background:rgba(0,0,0,.7);color:#fff;padding:8px 16px;border-radius:8px;font:16px system-ui;transition:opacity .6s}
 </style></head><body>
-<video id="bgv" muted loop autoplay playsinline></video><div id="dim"></div><div id="box"><div id="txt"></div></div><div id="ref"></div><div id="med"></div><video id="cam" playsinline autoplay muted></video><div id="hint">Double-click for full screen</div>
+<video id="bgv" muted loop autoplay playsinline></video><div id="dim"></div><div id="box"><div id="txt"></div></div><div id="ref"></div><div id="med"></div><video id="cam" playsinline autoplay muted></video><div id="lt" class="ltroot"></div><div id="hint">Double-click for full screen</div>
 <script>
 __COMMON__
 const box=$('#box'),txt=$('#txt'),ref=$('#ref');let key='',TH=null,MEDKEY='',MEDEL=null;
-const preview=location.search.includes('preview=1');
-if(preview)$('#hint').remove();else{setTimeout(()=>{const h=$('#hint');if(h)h.style.opacity=0;},5000);
+const preview=location.search.includes('preview=1'),LTONLY=location.search.includes('lt=only');
+if(LTONLY)document.body.classList.add('ltonly');
+var LTK='',LTN=-1;
+function ltSync(S){
+  const el=$('#lt');if(!el)return;const lt=S.lt||{},c=Object.assign({style:'bar',accent:'#6d5dfc',pos:'left',size:100},(S.settings||{}).lt||{});
+  if(!lt.on){el.classList.remove('on');return;}
+  const u=Math.min(innerWidth,innerHeight)/100,k=JSON.stringify([lt.n,lt.l1,lt.l2,c.style,c.accent,c.pos,c.size,Math.round(u)]);
+  if(k!==LTK){const fresh=lt.n!==LTN||!el.classList.contains('on');LTK=k;LTN=lt.n;
+    if(fresh)el.classList.remove('on');ltBuild(el,lt.l1,lt.l2,c,u);void el.offsetWidth;requestAnimationFrame(()=>el.classList.add('on'));}
+  else el.classList.add('on');
+}
+if(preview||LTONLY){const h=$('#hint');if(h)h.remove();}
+if(preview)0;else if(!LTONLY){setTimeout(()=>{const h=$('#hint');if(h)h.style.opacity=0;},5000);
   const OID=Math.random().toString(36).slice(2);const ping=()=>fetch('/ping?k=out&id='+OID+'&t='+T).catch(()=>{});ping();setInterval(ping,4000);}
 function fit(){
   const L=ST.live;if(L.mode!=='scripture'&&!(L.mode==='slide'&&L.slide))return;
@@ -4452,7 +4595,7 @@ function bgSet(m,dim){const v=$('#bgv');if(!v)return;
   if(k!==BGKEY){BGKEY=k;v.onerror=()=>{const h=$('#hint');if(h){h.textContent='The background video cannot play here. Convert it in the Media tab.';h.style.opacity=1;setTimeout(()=>h.style.opacity=0,8000);}};v.src='/media/'+m.id+'?t='+T;}
   document.body.classList.add('vbg');v.style.display='block';v.muted=true;v.play().catch(()=>{});$('#dim').style.background='rgba(0,0,0,'+dim+')';}
 function render(S){
-  const L=S.live,s=S.settings;
+  const L=S.live,s=S.settings;ltSync(S);if(LTONLY)return;
   const sk=Object.assign({},s,{media:(s.media||[]).map(m=>[m.id,m.kind,m.ext,m.size])});
   const k=JSON.stringify([L,sk,innerWidth,innerHeight]);if(k===key)return;key=k;camSync(L.cam);
   document.body.className=L.mode==='black'?'black':'';
@@ -4746,6 +4889,10 @@ mark{background:rgba(245,192,74,.35);color:inherit;border-radius:3px;padding:0 1
 .ck{display:flex;gap:10px;padding:7px 2px;border-bottom:1px solid var(--line)}.ck .s{width:22px;font-weight:800}.ck.ok .s{color:var(--ok)}.ck.fail .s{color:var(--err)}.ck.warn .s{color:var(--warn)}.ck.info .s{color:var(--mut)}.ck small{display:block;color:var(--mut)}.ck .h{color:var(--warn)}.ckg{font-size:11.5px;letter-spacing:.9px;text-transform:uppercase;color:var(--mut);font-weight:700;margin:12px 0 2px}
 .hide{display:none!important}.msg{color:var(--err)}
 dialog{border:1px solid var(--line);border-radius:16px;background:var(--panel);color:var(--ink);max-width:720px;width:92vw;padding:18px;box-shadow:var(--shadow)}
+__LTCSS__
+.ltrow{display:flex;align-items:center;gap:8px;padding:9px 10px;border:1px solid var(--line);border-radius:11px;background:var(--panel2);margin-bottom:7px}.ltrow .ltx{flex:1;min-width:0}.ltrow .ltx b{display:block;font-size:14px}.ltrow .ltx span{display:block;font-size:12.5px;color:var(--mut);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.ltrow.live{border-color:#ef5350;box-shadow:0 0 0 1px #ef5350 inset}
+.ltprev{position:relative;aspect-ratio:16/9;border-radius:12px;overflow:hidden;background:linear-gradient(135deg,#27324f,#101522 60%,#2b1d3d);border:1px solid var(--line)}.ltprev .ltroot{bottom:9%}
+.cols2.ltw{grid-template-columns:minmax(340px,1fr) minmax(360px,1fr)}.ltstat{display:flex;align-items:center;gap:10px;padding:10px 12px;border-radius:11px;background:var(--panel2);border:1px solid var(--line);margin-bottom:10px}.ltstat.on{border-color:#ef5350}
 .updbar{display:flex;align-items:center;gap:9px;flex-wrap:wrap;padding:9px 18px;background:linear-gradient(90deg,#1c3d73,#2a56a3);color:#fff;font-size:13.5px}.updbar .grow{flex:1;min-width:220px}.updbar .btn{border-color:rgba(255,255,255,.35)}.updbar a.sk{color:#cfe0ff;cursor:pointer;font-size:12.5px;text-decoration:underline}
 dialog::backdrop{background:rgba(0,0,0,.6)}dialog h2{margin:0 0 8px;font-size:17px}
 dialog input[type=text],dialog textarea,dialog select{width:100%;padding:9px 11px;border:1px solid var(--line);border-radius:9px;background:var(--panel2);color:var(--ink);font:inherit}
@@ -4758,7 +4905,7 @@ dialog input[type=text],dialog textarea,dialog select{width:100%;padding:9px 11p
   <span class="chip" id="chipBible"><i></i><span>No Bible loaded</span></span><span class="chip warn" id="chipPP" style="cursor:pointer" title="ProPresenter connection"><i></i><span>ProPresenter: not set up</span></span><span class="chip t" id="chipClock"></span><span class="chip t hide" id="chipTimer"></span><span class="chip hide" id="chipAir" style="background:rgba(255,59,78,.18);border-color:var(--live);color:var(--ink)"><i style="background:var(--live)"></i><span>ON AIR</span></span><span class="chip warn hide" id="chipReh"><i></i><span>REHEARSAL &mdash; nothing is sent</span></span></div>
 </header>
 <div class="updbar hide" id="updBar"></div></div>
-<nav class="maintabs" id="mainTabs"><button data-v="scr" class="on">&#128214; Scripture</button><button data-v="tim">&#9201; Timer</button><button data-v="pp">&#127899; ProPresenter</button><button data-v="sld">&#127902; Slides</button><button data-v="lyr">&#127925; Lyrics</button><button data-v="cam">&#127909; Camera</button><button data-v="sm">&#127908; Sermon</button><button data-v="qt">&#128172; Quotes</button><button data-v="med">&#128444; Media</button><div class="acts"><button class="btn" id="openout" title="Open the Output screen for the projector">&#9635; Output</button><button class="btn" id="openstage">&#9201; Timer screen</button>
+<nav class="maintabs" id="mainTabs"><button data-v="scr" class="on">&#128214; Scripture</button><button data-v="tim">&#9201; Timer</button><button data-v="pp">&#127899; ProPresenter</button><button data-v="sld">&#127902; Slides</button><button data-v="lyr">&#127925; Lyrics</button><button data-v="cam">&#127909; Camera</button><button data-v="sm">&#127908; Sermon</button><button data-v="qt">&#128172; Quotes</button><button data-v="lt">&#127991; Lower thirds</button><button data-v="med">&#128444; Media</button><div class="acts"><button class="btn" id="openout" title="Open the Output screen for the projector">&#9635; Output</button><button class="btn" id="openstage">&#9201; Timer screen</button>
   <button class="btn" id="remotebtn">&#128241; Phone</button><button class="btn" id="planbtn" title="Plan a service from your Word files">&#128203; Plan</button><button class="btn" id="layReset" title="Put the Scripture panels back to their normal sizes">&#8634;</button><button class="btn" id="setbtn">&#9881; Settings</button><button class="btn" id="themeBtn" title="Dark / light">&#9788;</button><button class="btn" id="quit">Quit</button></div></nav>
 <div class="shell"><div class="views">
 <div class="view" id="v-scr"><div class="cols">
@@ -4920,6 +5067,25 @@ dialog input[type=text],dialog textarea,dialog select{width:100%;padding:9px 11p
    <p class="kbd" style="margin-top:6px">Send a POST with JSON like <code>{"text":"...","by":"...","ref":"..."}</code>.</p>
  </div></section></div>
  <div class="col"><section class="panel grow"><div class="ph"><h2>Quotes</h2><div class="seg" id="qtFilt"><button data-f="all" class="on">All</button><button data-f="star">&#9733; Starred</button></div></div><div class="pb"><div id="qtList" class="qtlist"></div></div></section></div></div></div>
+<div class="view hide" id="v-lt"><div class="cols2 ltw">
+ <div class="col"><section class="panel grow"><div class="ph"><h2>Lower thirds</h2></div><div class="pb">
+   <div class="ltstat" id="ltStat"><span id="ltStatT" style="flex:1">Nothing on the screen.</span><button class="btn sm pri hide" id="ltHide">Hide</button></div>
+   <div class="two"><div><label class="l">Name (first line)</label><input type="text" id="ltL1" class="lyrform-in" style="width:100%" placeholder="e.g. Pastor John Smith"></div><div><label class="l">Title (second line, optional)</label><input type="text" id="ltL2" class="lyrform-in" style="width:100%" placeholder="e.g. Senior Pastor"></div></div>
+   <div class="row" style="margin-top:8px"><button class="btn live sm" id="ltNow">Show now</button><button class="btn sm" id="ltSave">Save to the list</button><button class="btn sm hide" id="ltCancel">Cancel edit</button><span id="ltMsg" class="kbd"></span></div>
+   <h2 style="margin:16px 0 6px;font-size:13px;color:var(--mut)">YOUR LIST</h2><div id="ltList"></div>
+ </div></section></div>
+ <div class="col"><section class="panel grow"><div class="ph"><h2>How it looks</h2></div><div class="pb">
+   <div class="ltprev" id="ltPrevBox"><div id="ltPrev" class="ltroot on"></div></div>
+   <div class="two" style="margin-top:10px"><div><label class="l">Style</label><select id="ltStyle" class="sel"><option value="bar">Dark bar with a colour edge</option><option value="box">Solid colour box</option><option value="clean">Plain text with an underline</option></select></div>
+   <div><label class="l">Colour</label><input type="color" id="ltAcc" style="width:100%;height:36px;border-radius:9px;border:1px solid var(--line);background:var(--panel2)"></div></div>
+   <div class="two"><div><label class="l">Position</label><select id="ltPos" class="sel"><option value="left">Left</option><option value="center">Centre</option><option value="right">Right</option></select></div>
+   <div><label class="l">Hide by itself after (seconds, 0 = stay until I hide it)</label><input type="number" id="ltHold" min="0" max="120" class="lyrform-in" style="width:100%"></div></div>
+   <label class="l">Size: <span id="ltSizeV">100</span>%</label><input type="range" id="ltSize" min="60" max="160" step="5" value="100">
+   <p class="kbd" style="margin-top:12px">It slides in over whatever is on the Output screen: scripture, lyrics, slides, a video or a blank screen.</p>
+   <h2 style="margin:14px 0 6px;font-size:13px;color:var(--mut)">FOR YOUR LIVESTREAM</h2>
+   <p class="kbd">In OBS (or similar), add a <b>Browser source</b> with this address. It is see-through and shows only the lower third, so it sits over your camera picture.</p>
+   <div class="row"><input type="text" id="ltUrl" class="lyrform-in" style="flex:1;min-width:0" readonly><button class="btn sm" id="ltCopy">Copy</button></div>
+ </div></section></div></div></div>
 <div class="view hide" id="v-sm"><div class="cols2 smw">
  <div class="col"><section class="panel grow"><div class="ph"><h2>Listen</h2><span id="smStat" class="kbd"></span></div><div class="pb">
    <label class="l">Microphone or sound-desk input</label><select id="smMic" class="sel"><option value="">Default microphone</option></select>
@@ -4954,7 +5120,6 @@ dialog input[type=text],dialog textarea,dialog select{width:100%;padding:9px 11p
    <div id="smSel" class="smsel hide"><span>Send the selected words:</span><button class="btn pri sm" data-to="own">Our screen</button><button class="btn sm" data-to="pp">ProPresenter</button><button class="btn sm" data-to="both">Both</button><button class="btn sm" data-to="add">+ Quotes</button></div>
  </div></section></div></div></div>
 <div class="view hide" id="v-med"><div class="cols2 med"><div class="col"><section class="panel grow"><div class="ph"><h2>Pictures and videos</h2></div><div class="pb">
- <p class="kbd" style="margin:6px 0">Add your own pictures and videos here. <b>Click one and it goes straight to the Output screen</b> (the window for your projector) and shows LIVE on the right. Pictures: png, jpg, gif, webp. Videos: mp4 or webm. Files are kept inside this app.</p>
  <div class="row"><input type="file" id="medFile" multiple accept="image/*,video/mp4,video/webm,.m4v,.ogv"><span id="medBusy" class="kbd"></span></div>
  <div class="row" style="margin-top:10px"><button class="btn" id="medHide">Hide (blank screen)</button>
   <label class="kbd">Size <select id="medFit" class="sel"><option value="contain">Fit inside the screen</option><option value="cover">Fill the screen</option></select></label>
@@ -5279,7 +5444,7 @@ $$('.gut').forEach(g=>g.addEventListener('pointerdown',e=>{e.preventDefault();co
 $('#layReset').onclick=()=>{LAY={};layApply();laySave();};layApply();
 /* main tabs */
 var PPT=null;
-function mainTab(v){$$('#mainTabs>button').forEach(b=>b.classList.toggle('on',b.dataset.v===v));['scr','tim','pp','sld','lyr','cam','sm','qt','med'].forEach(x=>$('#v-'+x).classList.toggle('hide',x!==v));if(v==='pp'&&!PPT)ppTab('board');if(v==='med')medRender(true);if(v==='sld')sldOpen();if(v==='lyr')lyrOpen();if(v!=='cam')camStop();if(v==='cam')camOpen();if(v==='qt')qtOpen();if(v==='sm')smOpen();try{localStorage.setItem('sc-main',v);}catch(e){}if(v==='scr'){const q=$('#q');if(q&&!$('dialog[open]'))q.focus();}}
+function mainTab(v){$$('#mainTabs>button').forEach(b=>b.classList.toggle('on',b.dataset.v===v));['scr','tim','pp','sld','lyr','cam','sm','qt','lt','med'].forEach(x=>$('#v-'+x).classList.toggle('hide',x!==v));if(v==='pp'&&!PPT)ppTab('board');if(v==='med')medRender(true);if(v==='sld')sldOpen();if(v==='lyr')lyrOpen();if(v!=='cam')camStop();if(v==='cam')camOpen();if(v==='qt')qtOpen();if(v==='sm')smOpen();try{localStorage.setItem('sc-main',v);}catch(e){}if(v==='scr'){const q=$('#q');if(q&&!$('dialog[open]'))q.focus();}}
 $$('#mainTabs>button').forEach(b=>b.onclick=()=>mainTab(b.dataset.v));
 $('#chipTimer').onclick=()=>mainTab('tim');
 try{const m=localStorage.getItem('sc-main');if(m&&['scr','tim','pp','sld','lyr','cam','sm','qt','med'].includes(m))mainTab(m);}catch(e){}
@@ -5857,6 +6022,21 @@ function drawVerSel(S){
 $('#verSel').onchange=e=>api('/api/bible/set',{active:e.target.value});
 $('#cmpSel').onchange=e=>api('/api/bible/set',{compare:e.target.value||null});
 /* ---------- state ---------- */
+const LTD={items:[],style:'bar',accent:'#6d5dfc',pos:'left',size:100,hold:8};let LTEDIT='',LTRK='';
+function ltCfg(){return Object.assign({},LTD,(ST&&ST.settings&&ST.settings.lt)||{});}
+function ltForm(){return {style:$('#ltStyle').value,accent:$('#ltAcc').value,pos:$('#ltPos').value,size:+$('#ltSize').value};}
+function ltPrev(){const b=$('#ltPrevBox');if(!b||!b.clientHeight)return;ltBuild($('#ltPrev'),$('#ltL1').value||'Pastor John Smith',$('#ltL2').value||'Senior Pastor',ltForm(),b.clientHeight/100);$('#ltPrev').classList.add('on');}
+function ltRender(){
+  if(!$('#ltList'))return;const c=ltCfg(),lt=(ST&&ST.lt)||{};
+  $('#mainTabs>[data-v="lt"]').classList.toggle('rec',!!lt.on);
+  $('#ltStat').classList.toggle('on',!!lt.on);$('#ltHide').classList.toggle('hide',!lt.on);
+  $('#ltStatT').innerHTML=lt.on?('<b>On the screen:</b> '+esc(lt.l1)+(lt.l2?' &middot; '+esc(lt.l2):'')):'Nothing on the screen.';
+  const rk=JSON.stringify([c,lt.on,lt.id]);if(rk===LTRK)return;LTRK=rk;
+  $('#ltList').innerHTML=c.items.length?c.items.map(it=>{const on=lt.on&&lt.id===it.id;return '<div class="ltrow'+(on?' live':'')+'" data-id="'+it.id+'"><div class="ltx"><b>'+esc(it.l1||'(no name)')+'</b><span>'+esc(it.l2)+'</span></div><button class="btn sm '+(on?'':'live')+'" data-a="'+(on?'hide':'show')+'">'+(on?'Hide':'Show')+'</button><button class="btn sm" data-a="edit">Edit</button><button class="btn sm" data-a="del" title="Delete">&times;</button></div>';}).join(''):'<div class="empty">Type a name and title above, press <b>Save to the list</b>, and it will be here for next time.</div>';
+  const ae=document.activeElement&&document.activeElement.id;
+  if(ae!=='ltStyle')$('#ltStyle').value=c.style;if(ae!=='ltAcc')$('#ltAcc').value=c.accent;if(ae!=='ltPos')$('#ltPos').value=c.pos;if(ae!=='ltSize'){$('#ltSize').value=c.size;}$('#ltSizeV').textContent=c.size;if(ae!=='ltHold')$('#ltHold').value=c.hold;
+  $('#ltUrl').value=location.origin+'/output?lt=only&t='+T;ltPrev();
+}
 let UPD_LATER=false,UPD_GONE=false;
 function drawUpd(S){
   const u=S.update;if(!u)return;const bar=$('#updBar');
@@ -5865,6 +6045,24 @@ function drawUpd(S){
   if(show&&!UPD_GONE)bar.innerHTML='<span class="grow">&#127381; <b>Sunday Control '+esc(u.ver)+'</b> is ready to download. You have '+esc(u.cur)+'.</span><button class="btn sm pri" id="updDl">Download update</button><button class="btn sm" id="updNotes">What&rsquo;s new</button><button class="btn sm" id="updLater">Later</button><a class="sk" id="updSkip">Skip this version</a>';
   const t=$('#updTxt');if(t){t.textContent=u.avail?('Version '+u.ver+' is available. You have '+u.cur+'.'+(u.skipped?' (You chose to skip it.)':'')):u.err==='offline'?('You have version '+u.cur+'. Could not reach the internet to check.'):u.err?('You have version '+u.cur+'. Could not read the latest version just now.'):u.ver?('You are up to date: version '+u.cur+'.'):('You have version '+u.cur+'.');$('#updAuto').checked=u.on!==false;}
 }
+(function(){
+  const msg=t=>{$('#ltMsg').textContent=t;setTimeout(()=>{if($('#ltMsg').textContent===t)$('#ltMsg').textContent='';},3500);};
+  const vals=()=>({l1:$('#ltL1').value.trim(),l2:$('#ltL2').value.trim()});
+  const clear=()=>{LTEDIT='';$('#ltL1').value='';$('#ltL2').value='';$('#ltSave').textContent='Save to the list';$('#ltCancel').classList.add('hide');ltPrev();};
+  $('#ltNow').onclick=async()=>{const r=await api('/api/lt/show',vals());if(!r.ok)msg(r.error);};
+  $('#ltSave').onclick=async()=>{const r=await api('/api/lt/save',Object.assign({id:LTEDIT},vals()));if(!r.ok)return msg(r.error);clear();msg('Saved.');};
+  $('#ltCancel').onclick=clear;$('#ltHide').onclick=()=>api('/api/lt/hide',{});
+  ['ltL1','ltL2'].forEach(i=>{$('#'+i).oninput=ltPrev;$('#'+i).onkeydown=e=>{if(e.key==='Enter')$('#ltNow').click();};});
+  $('#ltList').onclick=async e=>{const b=e.target.closest('button');if(!b)return;const row=b.closest('.ltrow'),id=row.dataset.id,it=ltCfg().items.find(x=>x.id===id);if(!it)return;
+    if(b.dataset.a==='show')await api('/api/lt/show',{id});else if(b.dataset.a==='hide')await api('/api/lt/hide',{});
+    else if(b.dataset.a==='edit'){LTEDIT=id;$('#ltL1').value=it.l1;$('#ltL2').value=it.l2;$('#ltSave').textContent='Update this one';$('#ltCancel').classList.remove('hide');ltPrev();$('#ltL1').focus();}
+    else if(b.dataset.a==='del'&&confirm('Delete "'+it.l1+'" from the list?')){await api('/api/lt/delete',{id});if(LTEDIT===id)clear();}};
+  const sv=()=>{clearTimeout(sv.t);sv.t=setTimeout(()=>api('/api/lt/style',Object.assign(ltForm(),{hold:+$('#ltHold').value||0})),150);};
+  ['ltStyle','ltAcc','ltPos','ltHold'].forEach(i=>$('#'+i).onchange=sv);$('#ltAcc').oninput=()=>{ltPrev();sv();};$('#ltSize').oninput=()=>{$('#ltSizeV').textContent=$('#ltSize').value;ltPrev();sv();};
+  ['ltStyle','ltPos'].forEach(i=>$('#'+i).addEventListener('change',ltPrev));
+  $('#ltCopy').onclick=()=>{$('#ltUrl').select();try{document.execCommand('copy');msg('Copied.');}catch(e){}};
+  document.querySelector('#mainTabs>[data-v="lt"]').addEventListener('click',()=>setTimeout(ltPrev,60));
+})();
 document.addEventListener('click',async e=>{const id=e.target&&e.target.id;if(id==='updDl'){const r=await api('/api/update',{action:'download'});UPD_GONE=true;$('#updBar').innerHTML='<span class="grow">Your browser is downloading the update. When it finishes, <b>close Sunday Control</b>, open the downloaded file and follow the steps. Your songs and settings are kept.</span><button class="btn sm" id="updOk">OK</button>';}
  else if(id==='updOk'){UPD_LATER=true;UPD_GONE=false;$('#updBar').classList.add('hide');}
  else if(id==='updNotes')api('/api/update',{action:'page'});
@@ -5873,7 +6071,7 @@ document.addEventListener('click',async e=>{const id=e.target&&e.target.id;if(id
  else if(id==='updNow'){$('#updTxt').textContent='Checking\u2026';await api('/api/update',{action:'check'});drawUpd(ST);}
  else if(id==='updAuto'){await api('/api/update',{action:'auto',on:$('#updAuto').checked});}});
 function render(S){
-  drawUpd(S);drawPP(S);$('#verTag').textContent=S.update?'v'+S.update.cur:'';
+  drawUpd(S);ltRender();drawPP(S);$('#verTag').textContent=S.update?'v'+S.update.cur:'';
   $('#tAuto').checked=S.runsheet.auto!==false;$('#tRehearse').checked=!!S.runsheet.rehearsal;$('#tStage').checked=!!S.runsheet.stage_warn;$('#chipReh').classList.toggle('hide',!S.runsheet.rehearsal);
   const L=S.live;
   const nv=(S.bible.versions||[]).length;

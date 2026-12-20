@@ -15,6 +15,7 @@ A free church-service operator console for Windows. It runs on your own computer
 - **Sermon** - live transcription on your PC (whisper.cpp), flagged quotable lines, notes. Optional Claude notes if you add your own key.
 - **Quotes** - send a flagged quote to the screen with one click.
 - **Phone remote** - control it from a phone on the same Wi-Fi.
+- **Lower thirds** - a name and title bar that slides in over the Output screen (three looks, your colour, auto-hide). Also works as a see-through OBS browser source for livestreams.
 - **Video behind the words** - a looping video behind scripture, lyrics and slides on the Output screen.
 - **Media** library, themes, and a live-output panel on every tab.
 
@@ -42,6 +43,8 @@ To put a video behind the words, go to **Media → Video behind the words**, cho
 2. **Open the output screen.** Click **Output**, drag that window to the projector, double-click it for full screen.
 3. **Optional: ProPresenter.** On the ProPresenter tab, enter the address and port shown in ProPresenter's *Network* settings.
 4. **Optional: phone remote.** Click **Phone** and open the address it shows in your phone's browser. The first time, allow the app through Windows Firewall on *private* networks.
+
+To show a name on screen, open the **Lower thirds** tab, type a name and title and press **Show now**, or **Save to the list** and press **Show** next to it later. For a livestream, copy the address at the bottom of that tab into an OBS *Browser source*; it is see-through and shows only the lower third.
 
 ## Sermon transcription (offline)
 
