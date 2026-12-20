@@ -42,7 +42,7 @@ import urllib.error
 import urllib.request
 from urllib.parse import parse_qs, quote, urlparse
 
-APP_VERSION = "1.0.2"
+APP_VERSION = "1.0.3"
 _DATA_ROOT = os.environ.get("APPDATA") or os.path.join(os.path.expanduser("~"), ".config")
 APP_DIR = os.path.join(_DATA_ROOT, "Sunday Control")
 _OLD_DIR = os.path.join(_DATA_ROOT, "CHOP Generator", "Sunday Control")      # where earlier versions kept their files
@@ -3838,8 +3838,7 @@ def run_qt(url):
 
             # the page's own confirm/alert/prompt boxes: plain system look, titled "Sunday Control" (not the long web address)
             def _owner(self):
-                v = self.view()
-                return v.window() if v is not None else None
+                return getattr(self, "owner_win", None)                      # set in make_window (the page has no view() in this Qt)
 
             def javaScriptConfirm(self, origin, msg):
                 try:
@@ -3920,6 +3919,7 @@ def run_qt(url):
             view = QWebEngineView(w)
             page = Page(profile, view)
             view.setPage(page)
+            page.owner_win = w
             settings_on(page)
             w.setCentralWidget(view)
             w.setStyleSheet("QMainWindow{background:#0b0d14}")        # only the window itself: a bare rule would turn every pop-up dark-on-dark

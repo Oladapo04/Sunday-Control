@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.0.3
+- Pop-up questions now use the app's own "Sunday Control" dialog instead of the standard web one with the long address in its title (1.0.2 fell back to the standard one on some PCs).
+
 ## 1.0.2
 - Fixed confirm, alert and input pop-ups (delete questions and similar) not appearing in the app window in 1.0.1. If the app's own pop-up cannot open, it now uses the standard one and records the reason in `error.log`.
 
