@@ -1463,7 +1463,7 @@ VER = [1]
 LAST_SEEN = [time.time()]
 
 DEFAULT_SETTINGS = {"theme": "dark", "font": "Segoe UI", "vnums": False, "maxch": 520, "align": "center", "view": "verse",
-                    "show_version": True, "themes": [], "media": [], "upd_check": True, "upd_skip": ""}
+                    "show_version": True, "themes": [], "media": [], "upd_check": True, "upd_skip": "", "lay_scr": "full", "lay_sly": "full"}
 SETTINGS = dict(DEFAULT_SETTINGS)
 LIVE = {"mode": "blank", "label": "", "qid": None, "page": 0, "pagecount": 0, "text": [], "scale": 1.0,
         "book": None, "chapter": None, "verse": None, "pstart": None, "pend": None, "plabel": "",
@@ -1571,7 +1571,7 @@ def show_passage(label, verses, qid=None, book=None, vid=None, ranges=None):
         LIVE_PAGES = []
         show_cursor(book, first["c"], first["n"])
         return
-    LIVE_PAGES = paginate(verses, int(SETTINGS.get("maxch", 520)))
+    LIVE_PAGES = paginate(verses, min(int(SETTINGS.get("maxch", 520)), 200) if SETTINGS.get("lay_scr") == "lower" else int(SETTINGS.get("maxch", 520)))   # a lower-third bar holds less
     main = get_bible(_vid())
     t2, v2 = _second(book, LIVE_PAGES[0])
     LIVE.update(mode="scripture", label=label, book=book, chapter=first["c"], verse=first["n"], page=0,
@@ -1869,6 +1869,14 @@ def api_scale(req):
         LIVE["scale"] = 1.0
     bump()
     return {"ok": True}
+
+
+def api_layout(req):
+    """Choose whether scripture / song lyrics fill the screen or sit in a lower-third bar."""
+    for k in ("lay_scr", "lay_sly"):
+        if req.get(k) in ("full", "lower"):
+            SETTINGS[k] = req[k]
+    return api_settings({})
 
 
 def api_settings(req):
@@ -2224,6 +2232,29 @@ def api_lan(req):
     return {"ok": True}
 
 
+DISPLAY_PATH = os.path.join(APP_DIR, "display_key.txt")
+
+
+def _display_key():
+    """A key that never changes, so an OBS browser source keeps working after a restart. It can only look at the Output page."""
+    try:
+        with open(DISPLAY_PATH, encoding="utf8") as f:
+            k = f.read().strip()
+        if re.fullmatch(r"[A-Za-z0-9_-]{16,}", k):
+            return k
+    except OSError:
+        pass
+    k = secrets.token_urlsafe(16)
+    with contextlib.suppress(OSError):
+        os.makedirs(APP_DIR, exist_ok=True)
+        with open(DISPLAY_PATH, "w", encoding="utf8") as f:
+            f.write(k)
+    return k
+
+
+DISPLAY_KEY = _display_key()
+
+
 def snapshot(role):
     with LOCK:
         snap = {"v": VER[0], "now": time.time(), "live": dict(LIVE), "queue": list(QUEUE),
@@ -2233,7 +2264,8 @@ def snapshot(role):
                           "versions": [{"id": x.id, "abbr": x.abbr, "name": x.name, "verses": x.count, "books": len(x.books)}
                                        for x in BIBLES.values()]}}
         if role == "master":
-            snap["lan"] = {"on": LAN["on"], "url": LAN["url"]}
+            snap["lan"] = {"on": LAN["on"], "url": LAN["url"], "dkey": DISPLAY_KEY}
+            snap["dkey"] = DISPLAY_KEY
         return snap
 
 
@@ -3186,7 +3218,7 @@ def song_slides(sg):
         for c in range(k):
             chunk = lines[c * per:(c + 1) * per]
             if chunk:
-                out.append({"id": f"{j}-{c}", "text": "\n".join(chunk), "label": p["label"] + (f" ({c + 1}/{k})" if k > 1 else ""),
+                out.append({"id": f"{j}-{c}", "text": "\n".join(chunk), "label": p["label"],
                             "bg": sg.get("bg", ""), "color": sg.get("color", ""), "size": sg.get("size", 100), "align": sg.get("align", ""),
                             "valign": sg.get("valign", ""), "media": "", "caps": bool(sg.get("caps"))})
     if sg.get("blank", True):
@@ -3790,7 +3822,7 @@ def api_pp(req):
 MASTER_POST = {"/api/lookup": api_lookup, "/api/show": api_show, "/api/queue/add": api_queue_add,
                "/api/queue/edit": api_queue_edit, "/api/step": api_step, "/api/display": api_display,
                "/api/scale": api_scale, "/api/settings": api_settings, "/api/goto": api_goto, "/api/pp": api_pp, "/api/search": api_search,
-               "/api/board": api_board, "/api/bgvideo": api_bgvideo, "/api/update": api_update, "/api/lt/save": api_lt_save, "/api/lt/delete": api_lt_delete, "/api/lt/show": api_lt_show, "/api/lt/hide": api_lt_hide, "/api/lt/style": api_lt_style, "/api/media/convert": api_media_convert, "/api/sermon/get": api_sermon_get, "/api/sermon/settings": api_sermon_settings, "/api/sermon/find": api_sermon_find, "/api/sermon/check": api_sermon_check, "/api/sermon/mic": api_sermon_mic, "/api/sermon/clear": api_sermon_clear, "/api/sermon/dismiss": api_sermon_dismiss, "/api/sermon/send": api_sermon_send, "/api/sermon/note": api_sermon_note, "/api/quote/add": api_quote_add, "/api/quote/list": api_quote_list, "/api/quote/edit": api_quote_edit, "/api/quote/show": api_quote_show, "/api/quote/ppclear": api_quote_ppclear, "/api/cam": api_cam, "/api/cam/report": api_cam_report, "/api/song/list": api_song_list, "/api/song/save": api_song_save, "/api/song/delete": api_song_delete, "/api/song/setlist": api_song_setlist, "/api/deck/list": api_deck_list, "/api/deck/save": api_deck_save, "/api/deck/delete": api_deck_delete, "/api/deck/show": api_deck_show, "/api/media/rename": api_media_rename, "/api/media/order": api_media_order, "/api/media/delete": api_media_delete, "/api/media/show": api_media_show, "/api/media/ctl": api_media_ctl, "/api/theme/save": api_theme_save, "/api/theme/delete": api_theme_delete, "/api/plan/clear": api_plan_clear, "/api/plan/preview": api_plan_preview, "/api/plan/apply": api_plan_apply, "/api/bible/set": api_bible_set, "/api/bible/remove": api_bible_remove, "/api/extract": api_extract, "/api/runsheet": api_runsheet,
+               "/api/board": api_board, "/api/bgvideo": api_bgvideo, "/api/update": api_update, "/api/layout": api_layout, "/api/lt/save": api_lt_save, "/api/lt/delete": api_lt_delete, "/api/lt/show": api_lt_show, "/api/lt/hide": api_lt_hide, "/api/lt/style": api_lt_style, "/api/media/convert": api_media_convert, "/api/sermon/get": api_sermon_get, "/api/sermon/settings": api_sermon_settings, "/api/sermon/find": api_sermon_find, "/api/sermon/check": api_sermon_check, "/api/sermon/mic": api_sermon_mic, "/api/sermon/clear": api_sermon_clear, "/api/sermon/dismiss": api_sermon_dismiss, "/api/sermon/send": api_sermon_send, "/api/sermon/note": api_sermon_note, "/api/quote/add": api_quote_add, "/api/quote/list": api_quote_list, "/api/quote/edit": api_quote_edit, "/api/quote/show": api_quote_show, "/api/quote/ppclear": api_quote_ppclear, "/api/cam": api_cam, "/api/cam/report": api_cam_report, "/api/song/list": api_song_list, "/api/song/save": api_song_save, "/api/song/delete": api_song_delete, "/api/song/setlist": api_song_setlist, "/api/deck/list": api_deck_list, "/api/deck/save": api_deck_save, "/api/deck/delete": api_deck_delete, "/api/deck/show": api_deck_show, "/api/media/rename": api_media_rename, "/api/media/order": api_media_order, "/api/media/delete": api_media_delete, "/api/media/show": api_media_show, "/api/media/ctl": api_media_ctl, "/api/theme/save": api_theme_save, "/api/theme/delete": api_theme_delete, "/api/plan/clear": api_plan_clear, "/api/plan/preview": api_plan_preview, "/api/plan/apply": api_plan_apply, "/api/bible/set": api_bible_set, "/api/bible/remove": api_bible_remove, "/api/extract": api_extract, "/api/runsheet": api_runsheet,
                "/api/timer": api_timer, "/api/lan": api_lan}
 REMOTE_POST = {"/api/pp", "/api/search", "/api/bible/set", "/api/lookup", "/api/show", "/api/queue/add", "/api/queue/edit", "/api/step", "/api/display",
                "/api/scale", "/api/timer"}
@@ -3814,6 +3846,10 @@ class Handler(BaseHTTPRequestHandler):
             return "master"
         if tok == REMOTE_TOKEN and (lan or True):
             return "remote"
+        if not lan and tok == DISPLAY_KEY:
+            p = urlparse(self.path).path
+            if p in ("/output", "/api/state", "/ping") or p.startswith("/media/"):
+                return "display"                           # only for looking at the Output page (OBS browser source)
         return None
 
     def _send(self, code, body, ctype="application/json", extra=None):
@@ -3897,7 +3933,7 @@ class Handler(BaseHTTPRequestHandler):
         LAST_SEEN[0] = time.time()
         if u.path.startswith("/media/"):
             return self._serve_media(u.path[7:])
-        tok = TOKEN if role == "master" else REMOTE_TOKEN
+        tok = TOKEN if role == "master" else DISPLAY_KEY if role == "display" else REMOTE_TOKEN
         pages = {"/": PAGE_CONTROL, "/output": PAGE_OUTPUT, "/stage": PAGE_STAGE, "/remote": PAGE_REMOTE}
         if u.path in pages and (u.path != "/" or role == "master"):
             return self._send(200, pages[u.path].replace("__COMMON__", COMMON_JS).replace("__LTCSS__", LT_CSS).replace("__TOKEN__", tok),
@@ -4533,6 +4569,12 @@ body.vbg #txt,body.vbg #ref{text-shadow:0 .25vmin 1.6vmin rgba(0,0,0,.8),0 0 .6v
 #med{position:fixed;inset:0;z-index:5;background:#000;display:none}
 #cam{position:fixed;z-index:6;background:#000;display:none;border-radius:1vmin;box-shadow:0 .5vmin 3vmin rgba(0,0,0,.6)}body.black #cam{visibility:hidden}
 __LTCSS__
+body.lower{justify-content:flex-end}
+body.lower #box{flex:0 0 27vh;margin:0 5vmin;padding:1.6vmin 3vmin;background:rgba(8,10,18,.86);border-left:1.1vmin solid var(--lta,#6d5dfc)}
+body.lower #ref{margin:0 5vmin 5vmin;padding:.2vmin 3vmin 1.4vmin;background:rgba(8,10,18,.86);border-left:1.1vmin solid var(--lta,#6d5dfc)}
+body.lower #ref:empty{padding:0;margin-top:0;background:none;border:0}body.lower #box:has(+ #ref:empty){margin-bottom:5vmin}
+body.lower #txt,body.lower #ref{color:#fff!important;text-shadow:none}
+body.clear{background:transparent!important}body.clear #bgv,body.clear #dim{display:none!important}body.clear #txt,body.clear #ref{text-shadow:0 .25vmin 1.6vmin rgba(0,0,0,.85),0 0 .6vmin rgba(0,0,0,.7)}
 body.ltonly{background:transparent!important}body.ltonly #box,body.ltonly #ref,body.ltonly #bgv,body.ltonly #dim,body.ltonly #med,body.ltonly #cam,body.ltonly #hint{display:none!important}
 #hint{position:fixed;z-index:9;left:50%;bottom:4vh;transform:translateX(-50%);background:rgba(0,0,0,.7);color:#fff;padding:8px 16px;border-radius:8px;font:16px system-ui;transition:opacity .6s}
 </style></head><body>
@@ -4540,7 +4582,7 @@ body.ltonly{background:transparent!important}body.ltonly #box,body.ltonly #ref,b
 <script>
 __COMMON__
 const box=$('#box'),txt=$('#txt'),ref=$('#ref');let key='',TH=null,MEDKEY='',MEDEL=null;
-const preview=location.search.includes('preview=1'),LTONLY=location.search.includes('lt=only');
+const preview=location.search.includes('preview=1'),LTONLY=location.search.includes('lt=only'),OBS=location.search.includes('obs=1'),CLEAR=location.search.includes('clear=1');
 if(LTONLY)document.body.classList.add('ltonly');
 var LTK='',LTN=-1;
 function ltSync(S){
@@ -4551,13 +4593,14 @@ function ltSync(S){
     if(fresh)el.classList.remove('on');ltBuild(el,lt.l1,lt.l2,c,u);void el.offsetWidth;requestAnimationFrame(()=>el.classList.add('on'));}
   else el.classList.add('on');
 }
-if(preview||LTONLY){const h=$('#hint');if(h)h.remove();}
-if(preview)0;else if(!LTONLY){setTimeout(()=>{const h=$('#hint');if(h)h.style.opacity=0;},5000);
+if(preview||LTONLY||OBS){const h=$('#hint');if(h)h.remove();}
+if(preview)0;else if(!LTONLY&&!OBS){setTimeout(()=>{const h=$('#hint');if(h)h.style.opacity=0;},5000);
   const OID=Math.random().toString(36).slice(2);const ping=()=>fetch('/ping?k=out&id='+OID+'&t='+T).catch(()=>{});ping();setInterval(ping,4000);}
+var LOWERNOW=false;
 function fit(){
   const L=ST.live;if(L.mode!=='scripture'&&!(L.mode==='slide'&&L.slide))return;
   const avail=box.clientHeight-(parseFloat(getComputedStyle(box).paddingTop)+parseFloat(getComputedStyle(box).paddingBottom));
-  let lo=12,hi=Math.min(innerWidth,innerHeight)*((TH&&TH.maxSize)||16)/100,best=lo;
+  let lo=12,hi=Math.min(innerWidth,innerHeight)*(LOWERNOW?6.2:((TH&&TH.maxSize)||16))/100,best=lo;
   for(let k=0;k<14;k++){const mid=(lo+hi)/2;txt.style.fontSize=mid+'px';if(txt.offsetHeight<=avail){best=mid;lo=mid;}else hi=mid;}
   txt.style.fontSize=(best*(L.mode==='slide'?(L.slide.size||100)/100:(L.scale||1)))+'px';
 }
@@ -4598,7 +4641,8 @@ function render(S){
   const L=S.live,s=S.settings;ltSync(S);if(LTONLY)return;
   const sk=Object.assign({},s,{media:(s.media||[]).map(m=>[m.id,m.kind,m.ext,m.size])});
   const k=JSON.stringify([L,sk,innerWidth,innerHeight]);if(k===key)return;key=k;camSync(L.cam);
-  document.body.className=L.mode==='black'?'black':'';
+  LOWERNOW=(L.mode==='scripture'&&s.lay_scr==='lower')||(L.mode==='slide'&&!!L.slide&&!L.slide.media&&String(L.slide.deck||'').startsWith('song:')&&s.lay_sly==='lower');
+  document.body.className=(L.mode==='black'?'black':'')+(CLEAR?' clear':'')+(LOWERNOW?' lower':'');document.body.style.setProperty('--lta',(s.lt&&s.lt.accent)||'#6d5dfc');
   TH=themeOf(s);applyTheme(TH,{root:document.body,dim:$('#dim'),box,txt,ref},'vmin',id=>'/media/'+id+'?t='+T);
   {const BV=s.bgvideo||{},byId=id=>(s.media||[]).find(m=>m.id===id&&m.kind==='video');let vm=null,dm=TH.dim!=null?TH.dim:0.35;
    if(L.mode==='slide'&&L.slide&&!L.slide.media){const sl0=L.slide;
@@ -4621,7 +4665,7 @@ function render(S){
   if(L.mode!=='scripture'){txt.innerHTML='';ref.textContent='';return;}
   const fmt=a=>a.map(v=>(s.vnums&&a.length>1?'<sup>'+v.n+'</sup>':'')+esc(v.t)).join(' ');const cmp=L.text2&&L.text2.length;
   txt.innerHTML=cmp?('<div class="vb"><div class="vt">'+esc(L.ver)+'</div>'+fmt(L.text)+'</div><div class="vb"><div class="vt">'+esc(L.ver2)+'</div>'+fmt(L.text2)+'</div>'):fmt(L.text);
-  ref.textContent=L.label+(L.pagecount>1?'  ('+(L.page+1)+'/'+L.pagecount+')':'')+(cmp?'  \u00b7 '+L.ver+' / '+L.ver2:((S.bible.versions||[]).length>1&&s.show_version!==false&&L.ver?'  \u00b7 '+L.ver:''));
+  ref.textContent=L.label+(cmp?'  \u00b7 '+L.ver+' / '+L.ver2:((S.bible.versions||[]).length>1&&s.show_version!==false&&L.ver?'  \u00b7 '+L.ver:''));
   fit();
 }
 startPoll(render);
@@ -4898,6 +4942,93 @@ dialog::backdrop{background:rgba(0,0,0,.6)}dialog h2{margin:0 0 8px;font-size:17
 dialog input[type=text],dialog textarea,dialog select{width:100%;padding:9px 11px;border:1px solid var(--line);border-radius:9px;background:var(--panel2);color:var(--ink);font:inherit}
 .rs{display:grid;grid-template-columns:1fr 90px 90px auto;gap:6px;margin:4px 0}label.l{display:block;font-size:12.5px;color:var(--mut);margin:10px 0 3px}
 @media (max-width:1180px){.shell{grid-template-columns:1fr}.views{overflow:visible}#liveSide{padding:0 12px 12px}.app{height:auto;overflow:visible}.view{overflow:visible}.gut{display:none}#v-scr .cols,.cols,.cols2,.cols2.pp,.cols2.med{grid-template-columns:1fr}.col{overflow:visible}.scrwrap{height:50vw}}
+
+/* ===== Interface refresh: a quiet graphite console. Red is kept for "on the screen" only. ===== */
+:root{--bg:#0e0f12;--panel:#15171b;--panel2:#1c1e24;--panel3:#242730;--line:#2a2d36;--line2:#3a3e4b;--ink:#eceef2;--mut:#9ca0ad;--acc:#7f6cf5;--acc2:#a193ff;--ok:#41d39a;--warn:#f0b64a;--err:#ff6b6b;--live:#ff4258;--shadow:none;--ring:0 0 0 2px var(--bg),0 0 0 4px var(--acc2)}
+html.light{--bg:#eceef2;--panel:#ffffff;--panel2:#f4f5f8;--panel3:#e9ebf0;--line:#dfe2e8;--line2:#c8ccd6;--ink:#1b1e27;--mut:#626878;--acc:#5b3fd4;--acc2:#6d52e0;--shadow:none;--ring:0 0 0 2px var(--bg),0 0 0 4px var(--acc)}
+body{font:14px/1.45 "Segoe UI Variable Text","Segoe UI",system-ui,-apple-system,Arial,sans-serif;-webkit-font-smoothing:antialiased}
+*{scrollbar-width:thin;scrollbar-color:var(--line2) transparent}
+::-webkit-scrollbar{width:10px;height:10px}::-webkit-scrollbar-thumb{background:var(--line2);border-radius:8px;border:2px solid transparent;background-clip:content-box}::-webkit-scrollbar-track{background:transparent}
+::selection{background:rgba(127,108,245,.45)}
+:focus{outline:none}:focus-visible{box-shadow:var(--ring);border-radius:8px}
+.ico{width:18px;height:18px;flex:none;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+/* top bar */
+.top{padding:10px 18px;background:var(--bg);border-bottom:0;gap:16px}
+.brand{font-size:15.5px;font-weight:650;letter-spacing:0;gap:10px}.logo{width:30px;height:30px;border-radius:9px;background:linear-gradient(145deg,var(--acc2),var(--acc) 60%,#5a47c9);box-shadow:inset 0 1px 0 rgba(255,255,255,.25)}
+.chip{padding:5px 12px;background:var(--panel);border:1px solid var(--line);font-size:12.5px}.chip i{width:7px;height:7px;box-shadow:0 0 0 3px rgba(255,255,255,.04)}.chip.ok i{box-shadow:0 0 0 3px rgba(65,211,154,.16)}.chip.warn i{box-shadow:0 0 0 3px rgba(240,182,74,.14)}
+.chip.t{font-variant-numeric:tabular-nums;font-weight:600;letter-spacing:.2px}
+/* tabs */
+.maintabs{padding:0 14px 0 12px;gap:2px;background:var(--bg);border-bottom:1px solid var(--line);align-items:stretch}
+.maintabs>button{display:inline-flex;align-items:center;gap:8px;padding:0 12px;height:42px;font-size:13.5px;font-weight:600;border-radius:0;border-bottom:0;color:var(--mut);position:relative;transition:color .12s,background .12s}
+.maintabs>button .ico{width:17px;height:17px;opacity:.85}
+.maintabs>button:hover{color:var(--ink);background:var(--panel)}
+.maintabs>button.on{color:var(--ink);background:transparent;box-shadow:inset 0 -2px 0 var(--acc2)}.maintabs>button.on .ico{color:var(--acc2);opacity:1}
+.maintabs>button.rec::after{margin-left:2px}
+.maintabs .acts{align-items:center;padding-bottom:0;gap:4px}.maintabs .acts .btn{height:30px;padding:0 10px;background:transparent;border-color:transparent;color:var(--mut);font-size:12.5px;font-weight:600;border-radius:8px;gap:7px}
+.maintabs .acts .btn:hover{background:var(--panel);color:var(--ink);border-color:var(--line)}.maintabs .acts .btn .ico{width:16px;height:16px}
+.maintabs .acts #openout{color:var(--ink);background:var(--panel);border-color:var(--line)}.maintabs .acts #quit:hover{color:var(--err);border-color:rgba(255,107,107,.4)}
+@media(max-width:1500px){.maintabs>button{padding:0 9px!important;font-size:13px!important;gap:6px}.maintabs .acts .btn{padding:0 8px!important}}
+/* the right-hand buttons show only their icon (the name appears when you hover), so the bar stays on one row */
+.maintabs .acts{margin-left:auto;flex-wrap:nowrap}.maintabs .acts .btn span{display:none}.maintabs .acts #openout span,.maintabs .acts #setbtn span{display:inline}
+.maintabs{flex-wrap:nowrap;overflow:hidden}
+.search input:focus{outline:none;border-color:var(--acc2)}
+.livep .row>.kbd:first-child{flex:0 0 132px}
+input[type=file]{color:var(--mut);font-size:13px}input[type=file]::file-selector-button{height:32px;padding:0 14px;margin-right:12px;border-radius:8px;border:1px solid var(--line2);background:var(--panel3);color:var(--ink);font:inherit;font-weight:600;cursor:pointer}input[type=file]::file-selector-button:hover{background:var(--line2)}
+.ppnow small{text-transform:none;letter-spacing:0;font-size:12px}
+@media(max-width:1500px){.maintabs>button:not(.on) span{display:none}.maintabs>button{padding:0 11px!important}.maintabs .acts #setbtn span{display:none}}
+/* the play-order chips are only needed while editing a song */
+#v-lyr:not(.edit) .row:has(#lyChips){display:none}
+/* panels */
+.panel{border-radius:12px;background:var(--panel);border:1px solid var(--line)}
+.ph{padding:14px 16px 0}.ph h2{font-size:13.5px;letter-spacing:0;text-transform:none;color:var(--ink);font-weight:650}
+.pb{padding:12px 16px 16px}
+.kbd{font-size:12px}label.l{font-size:12.5px;margin:12px 0 4px}
+/* buttons */
+.btn{height:36px;padding:0 14px;border-radius:9px;background:var(--panel2);border:1px solid var(--line);font-weight:550;font-size:13.5px}
+.btn:hover{background:var(--panel3);border-color:var(--line2)}.btn:active{transform:none;background:var(--panel2)}
+.btn.sm{height:28px;padding:0 10px;font-size:12.5px;border-radius:8px}.btn.big{height:54px;padding:0 18px;font-size:16.5px;font-weight:650;border-radius:12px}
+.btn.pri{background:var(--acc);border-color:transparent;color:#fff;font-weight:650}.btn.pri:hover{background:var(--acc2);border-color:transparent}
+.btn.live{background:var(--live);border-color:transparent;color:#fff;font-weight:700}.btn.live:hover{background:#ff5d70;border-color:transparent}
+.btn.on{background:var(--acc);border-color:var(--acc)}
+/* inputs */
+input[type=text],input[type=number],input[type=search],input:not([type]),textarea,select{background:var(--panel2);color:var(--ink);border:1px solid var(--line);border-radius:9px;font:inherit;transition:border-color .12s}
+input[type=text],input[type=number],input[type=search],input:not([type]),select{padding:8px 11px}
+input:hover,textarea:hover,select:hover{border-color:var(--line2)}
+input:focus,textarea:focus,select:focus{border-color:var(--acc2);box-shadow:0 0 0 3px rgba(161,147,255,.18)}
+input[type=range]{accent-color:var(--acc2)}input[type=checkbox]{accent-color:var(--acc)}
+.search input{padding:13px 14px 13px 44px;font-size:17px;border-radius:11px;background:var(--panel2)}
+.sel{padding:6px 9px}
+/* segmented controls */
+.seg,.tabs2{padding:3px;gap:2px;border-radius:10px;background:var(--panel2);border:1px solid var(--line);overflow:visible}
+.seg button,.tabs2 button{background:transparent;border-radius:7px;padding:5px 12px;color:var(--mut);font-weight:600}
+.seg button:hover,.tabs2 button:hover{color:var(--ink)}.seg button.on,.tabs2 button.on{background:var(--acc);color:#fff}
+/* lists */
+.v{padding:10px 14px;border-left-width:3px}.v:hover{background:var(--panel3)}.v.cur{background:rgba(255,66,88,.12)}
+.vlist,.plist{border-radius:10px;background:var(--panel)}
+.qi{border-radius:9px;padding:9px 10px}.qi.on{background:rgba(127,108,245,.14);border-color:rgba(127,108,245,.55)}
+.pi:hover{background:var(--panel3)}
+.res .r{border-radius:9px}
+/* Live output panel: the memorable part. The picture gets a tally rim when something is on the screen. */
+.livep .scrwrap{display:flex;flex-direction:column;gap:8px}
+.livep .badge{position:static;order:-1;align-self:flex-start;background:transparent;padding:0;font-size:12px;letter-spacing:.6px;color:var(--mut);gap:8px}
+.livep .badge.on{color:var(--ink)}.livep .badge i{width:9px;height:9px}
+.livep .screen{border-radius:10px;border:1px solid var(--line);transition:box-shadow .2s,border-color .2s}
+.livep.onair .screen{border-color:var(--live);box-shadow:0 0 0 1px var(--live),0 0 28px rgba(255,66,88,.28)}
+.where{margin:12px 2px 0}.where b{font-size:19px;font-weight:650}
+.navrow{gap:10px;margin:14px 0 10px}
+details.keys{margin-top:12px}details.keys summary{cursor:pointer;color:var(--mut);font-size:12px;list-style:none;display:flex;align-items:center;gap:6px;width:max-content}details.keys summary::-webkit-details-marker{display:none}details.keys summary::before{content:"";width:6px;height:6px;border-right:1.5px solid currentColor;border-bottom:1.5px solid currentColor;transform:rotate(-45deg);transition:transform .15s}details.keys[open] summary::before{transform:rotate(45deg)}details.keys[open] summary{margin-bottom:8px}
+/* slides and lyrics cards */
+.sld{border:1px solid var(--line);border-radius:10px;transition:border-color .12s,box-shadow .12s}.sld:hover{border-color:var(--line2)}
+.sld.sel{border-color:var(--acc2);box-shadow:0 0 0 1px var(--acc2)}.sld.on{border-color:var(--live);box-shadow:0 0 0 1px var(--live)}
+.sld .slab{padding:6px 9px;font-size:12.5px}.sld .snum{background:rgba(0,0,0,.7);font-weight:600}
+.lchip{background:var(--panel2);font-size:12.5px}
+.fcard,.qcard,.lpart,.nbox,.ppnow,.bgvbox{border-radius:10px;background:var(--panel2)}
+/* dialogs */
+dialog{border-radius:14px;border:1px solid var(--line2);background:var(--panel);box-shadow:0 24px 70px rgba(0,0,0,.55);padding:22px}dialog h2{font-size:18px;font-weight:650}
+dialog::backdrop{background:rgba(6,7,9,.66);backdrop-filter:blur(2px)}
+/* timer */
+#big{font-size:58px;font-weight:700;letter-spacing:-.5px}
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 </style></head><body class="app">
 <div class="topwrap"><header class="top">
  <div class="brand"><span class="logo">&#10013;</span>Sunday Control <small id="verTag" style="font-weight:400;opacity:.55;font-size:11px;margin-left:4px"></small></div>
@@ -4905,8 +5036,8 @@ dialog input[type=text],dialog textarea,dialog select{width:100%;padding:9px 11p
   <span class="chip" id="chipBible"><i></i><span>No Bible loaded</span></span><span class="chip warn" id="chipPP" style="cursor:pointer" title="ProPresenter connection"><i></i><span>ProPresenter: not set up</span></span><span class="chip t" id="chipClock"></span><span class="chip t hide" id="chipTimer"></span><span class="chip hide" id="chipAir" style="background:rgba(255,59,78,.18);border-color:var(--live);color:var(--ink)"><i style="background:var(--live)"></i><span>ON AIR</span></span><span class="chip warn hide" id="chipReh"><i></i><span>REHEARSAL &mdash; nothing is sent</span></span></div>
 </header>
 <div class="updbar hide" id="updBar"></div></div>
-<nav class="maintabs" id="mainTabs"><button data-v="scr" class="on">&#128214; Scripture</button><button data-v="tim">&#9201; Timer</button><button data-v="pp">&#127899; ProPresenter</button><button data-v="sld">&#127902; Slides</button><button data-v="lyr">&#127925; Lyrics</button><button data-v="cam">&#127909; Camera</button><button data-v="sm">&#127908; Sermon</button><button data-v="qt">&#128172; Quotes</button><button data-v="lt">&#127991; Lower thirds</button><button data-v="med">&#128444; Media</button><div class="acts"><button class="btn" id="openout" title="Open the Output screen for the projector">&#9635; Output</button><button class="btn" id="openstage">&#9201; Timer screen</button>
-  <button class="btn" id="remotebtn">&#128241; Phone</button><button class="btn" id="planbtn" title="Plan a service from your Word files">&#128203; Plan</button><button class="btn" id="layReset" title="Put the Scripture panels back to their normal sizes">&#8634;</button><button class="btn" id="setbtn">&#9881; Settings</button><button class="btn" id="themeBtn" title="Dark / light">&#9788;</button><button class="btn" id="quit">Quit</button></div></nav>
+<nav class="maintabs" id="mainTabs"><button data-v="scr" class="on">&#128214; Scripture</button><button data-v="tim">&#9201; Timer</button><button data-v="pp">&#127899; ProPresenter</button><button data-v="sld">&#127902; Slides</button><button data-v="lyr">&#127925; Lyrics</button><button data-v="cam">&#127909; Camera</button><button data-v="sm">&#127908; Sermon</button><button data-v="qt">&#128172; Quotes</button><button data-v="lt">&#127991; Lower thirds</button><button data-v="med">&#128444; Media</button><div class="acts"><button class="btn" id="openout" title="Open the Output screen for the projector">&#9635; Output</button><button class="btn" id="openstage" title="Timer screen">&#9201; Timer screen</button>
+  <button class="btn" id="remotebtn" title="Phone remote">&#128241; Phone</button><button class="btn" id="planbtn" title="Plan a service from your Word files">&#128203; Plan</button><button class="btn" id="layReset" title="Put the Scripture panels back to their normal sizes">&#8634;</button><button class="btn" id="setbtn" title="Settings">&#9881; Settings</button><button class="btn" id="themeBtn" title="Dark / light">&#9788;</button><button class="btn" id="quit" title="Quit Sunday Control">Quit</button></div></nav>
 <div class="shell"><div class="views">
 <div class="view" id="v-scr"><div class="cols">
  <div class="col colL"><section class="panel" id="findPanel"><div class="ph"><h2>Find a scripture</h2></div><div class="pb">
@@ -4941,8 +5072,8 @@ dialog input[type=text],dialog textarea,dialog select{width:100%;padding:9px 11p
  <div id="pp-songs" class="pptab hide"><div class="row"><input type="text" id="songQ" placeholder="Search your songs&hellip;" style="flex:1"><button class="btn sm" id="songReload">Reload songs</button></div>
   <div class="g2" style="margin-top:10px"><div class="plist" id="songList"></div><div class="plist" id="slideList"><div class="empty" style="padding:12px">Click a song to put it on the ProPresenter screen. Its slides appear here &mdash; click one to jump to it.</div></div></div></div>
  <div id="pp-lists" class="pptab hide"><div class="g2"><div class="plist" id="plList"></div><div class="plist" id="plItems"><div class="empty" style="padding:12px">Choose a playlist.</div></div></div></div>
- <div id="pp-timers" class="pptab hide"><div class="g2"><div><h2 style="font-size:13px;color:var(--mut);margin:0 0 6px">TIMERS</h2><div class="plist" id="tmList"></div></div>
-  <div><h2 style="font-size:13px;color:var(--mut);margin:0 0 6px">MACROS</h2><div class="plist" id="mcList"></div><h2 style="font-size:13px;color:var(--mut);margin:10px 0 6px">LOOKS</h2><div class="plist" id="lkList"></div></div></div></div>
+ <div id="pp-timers" class="pptab hide"><div class="g2"><div><h2 style="font-size:13px;color:var(--mut);margin:0 0 6px">Timers</h2><div class="plist" id="tmList"></div></div>
+  <div><h2 style="font-size:13px;color:var(--mut);margin:0 0 6px">Macros</h2><div class="plist" id="mcList"></div><h2 style="font-size:13px;color:var(--mut);margin:10px 0 6px">Looks</h2><div class="plist" id="lkList"></div></div></div></div>
  <div id="pp-media" class="pptab hide"><div class="g2"><div class="plist" id="mpList"></div><div class="plist" id="mpItems"><div class="empty" style="padding:12px">Choose a media playlist.</div></div></div></div>
  <div id="pp-stage" class="pptab hide">
   <h2 style="margin:0 0 6px;font-size:14px">Stage message <span class="kbd" style="font-weight:400">&mdash; shown on your stage screens</span></h2>
@@ -4982,15 +5113,24 @@ dialog input[type=text],dialog textarea,dialog select{width:100%;padding:9px 11p
 
 
 
-<dialog id="setd"><h2>Settings</h2><div class="tabs2" id="setTabs" style="margin-top:0"><button data-s="gen" class="on">General</button><button data-s="bib">Bible versions</button><button data-s="thm">Screen themes</button></div><div id="set-gen">
+<dialog id="setd"><h2>Settings</h2><div class="tabs2" id="setTabs" style="margin-top:0"><button data-s="gen" class="on">General</button><button data-s="str">Streaming</button><button data-s="bib">Bible versions</button><button data-s="thm">Screen themes</button></div><div id="set-gen">
  <div class="row"><div style="flex:1"><label class="l">Screen theme (design your own with the Themes button)</label><select id="s-theme"><option value="dark">White on black</option><option value="navy">White on navy</option><option value="light">Dark on white</option></select></div>
  <div style="flex:1"><label class="l">Font</label><select id="s-font"><option>Segoe UI</option><option>Arial</option><option>Georgia</option><option>Times New Roman</option><option>Verdana</option><option>Calibri</option><option>Candara</option></select></div></div>
  <div class="row"><div style="flex:1"><label class="l">Text position</label><select id="s-align"><option value="center">Centred</option><option value="left">Left</option></select></div>
  <div style="flex:1"><label class="l">Most characters on one screen (when showing several verses)</label><input type="text" id="s-maxch"></div></div>
  <label class="l" style="color:var(--ink)"><input type="checkbox" id="s-vnums"> Show verse numbers when several verses are on one screen</label>
  <label class="l" style="color:var(--ink)"><input type="checkbox" id="s-showver"> Show the version name with the reference when more than one version is loaded</label>
- <div style="margin-top:14px;padding-top:10px;border-top:1px solid var(--line)"><label class="l" style="color:var(--ink);margin-top:0"><b>Updates</b></label><div class="kbd" id="updTxt"></div>
+  <div style="margin-top:14px;padding-top:10px;border-top:1px solid var(--line)"><label class="l" style="color:var(--ink);margin-top:0"><b>Updates</b></label><div class="kbd" id="updTxt"></div>
   <div class="row" style="margin-top:6px;align-items:center"><button class="btn sm" id="updNow">Check now</button><label class="l" style="color:var(--ink);margin:0 0 0 8px"><input type="checkbox" id="updAuto"> Tell me when a new version is out</label></div></div>
+ </div><div id="set-str" class="hide">
+ <h2 style="margin-top:0">Streaming</h2>
+ <p class="kbd" style="margin:0 0 4px">Send Sunday Control to OBS or any other streaming software that can show a web page. Choose the address that matches what you want on your livestream.</p>
+ 
+  <div class="kbd">In OBS: <b>Sources &rarr; + &rarr; Browser</b>, paste one of these addresses, and set Width <b>1920</b> and Height <b>1080</b>. The addresses never change, and they can only look at the screen, not control anything. OBS must be on this same PC.</div>
+  <label class="l">The whole Output screen (words and background)</label><div class="row"><input type="text" id="obsU1" class="lyrform-in" style="flex:1;min-width:0" readonly><button class="btn sm obscp" data-i="obsU1">Copy</button></div>
+  <label class="l">Words only, see-through (to lay over your camera)</label><div class="row"><input type="text" id="obsU2" class="lyrform-in" style="flex:1;min-width:0" readonly><button class="btn sm obscp" data-i="obsU2">Copy</button></div>
+  <label class="l">Lower thirds only, see-through</label><div class="row"><input type="text" id="obsU3" class="lyrform-in" style="flex:1;min-width:0" readonly><button class="btn sm obscp" data-i="obsU3">Copy</button></div><div class="kbd" id="obsMsg"></div>
+ <p class="kbd" style="margin-top:10px">Tip: to put scripture or lyrics over your camera as a lower third, use the <b>words only</b> address and set <i>Scripture shows as</i> or <i>Lyrics show as</i> to <b>Lower third</b> in the live panel.</p>
  </div><div id="set-bib" class="hide">
  <h2 style="margin-top:0">Bible versions</h2><div class="plist" id="s-versions"></div>
  <div class="row" style="margin-top:8px"><input type="text" id="addAbbr" placeholder="Short name for a new version, e.g. NKJV" style="width:260px;padding:8px 10px;border-radius:9px;background:var(--panel2);color:var(--ink);border:1px solid var(--line)"><input type="file" id="bibfile2" style="flex:1"></div><div id="bibmsg2" class="kbd" style="margin-top:4px"></div>
@@ -5028,7 +5168,7 @@ dialog input[type=text],dialog textarea,dialog select{width:100%;padding:9px 11p
  <div class="col"><section class="panel grow"><div class="ph"><h2>Songs</h2><button class="btn sm" id="lyNew">+ New song</button></div><div class="pb">
    <div class="search" style="margin-bottom:8px"><input id="lyQ" type="text" placeholder="Search titles or words&hellip;" autocomplete="off"></div>
    <div id="lyList" class="plist" style="max-height:34vh;overflow:auto"></div>
-   <h2 style="margin:14px 0 6px;font-size:13px;color:var(--mut)">SET LIST <span class="kbd">(Next at the end of a song goes to the next one)</span></h2>
+   <h2 style="margin:14px 0 6px;font-size:13px;color:var(--mut)">Set list <span class="kbd">(Next at the end of a song goes to the next one)</span></h2>
    <div id="lySet" class="plist"></div></div></section></div>
  <div class="col"><section class="panel grow"><div class="ph"><h2 id="lyTitle">Lyrics</h2><div class="seg" id="lyMode"><button data-m="p" class="on">&#9654; Present</button><button data-m="e">&#9998; Edit</button></div></div><div class="pb">
    <div class="row"><span id="lyChips" class="row" style="gap:6px"></span><span id="lyMsg" class="kbd"></span></div>
@@ -5061,7 +5201,7 @@ dialog input[type=text],dialog textarea,dialog select{width:100%;padding:9px 11p
    <div class="row" style="margin-top:8px"><button class="btn pri sm" id="qtAdd">Add to the list</button><button class="btn sm" id="qtPaste">Paste from clipboard</button><span id="qtMsg" class="kbd"></span></div>
    <label class="l" style="margin-top:14px">Text size on the screen: <span id="qtSizeV">100</span>%</label><input type="range" id="qtSize" min="50" max="200" step="5" value="100">
    <div class="row" style="margin-top:12px"><button class="btn sm" id="qtClearOwn">Clear our screen</button><button class="btn sm" id="qtClearPP">Clear ProPresenter</button></div>
-   <h2 style="margin:18px 0 6px;font-size:13px;color:var(--mut)">FOR THE SERMON NOTES APP</h2>
+   <h2 style="margin:18px 0 6px;font-size:13px;color:var(--mut)">For the sermon notes app</h2>
    <p class="kbd">Give the sermon app this address. It stays the same every time Sunday Control starts, so you only set it once. When it sends a quotable line here, the line appears in the list on its own. It can only add quotes and nothing else.</p>
    <div class="row"><input type="text" id="qtUrl" class="lyrform-in" style="flex:1;min-width:0" readonly><button class="btn sm" id="qtCopy">Copy</button></div>
    <p class="kbd" style="margin-top:6px">Send a POST with JSON like <code>{"text":"...","by":"...","ref":"..."}</code>.</p>
@@ -5072,7 +5212,7 @@ dialog input[type=text],dialog textarea,dialog select{width:100%;padding:9px 11p
    <div class="ltstat" id="ltStat"><span id="ltStatT" style="flex:1">Nothing on the screen.</span><button class="btn sm pri hide" id="ltHide">Hide</button></div>
    <div class="two"><div><label class="l">Name (first line)</label><input type="text" id="ltL1" class="lyrform-in" style="width:100%" placeholder="e.g. Pastor John Smith"></div><div><label class="l">Title (second line, optional)</label><input type="text" id="ltL2" class="lyrform-in" style="width:100%" placeholder="e.g. Senior Pastor"></div></div>
    <div class="row" style="margin-top:8px"><button class="btn live sm" id="ltNow">Show now</button><button class="btn sm" id="ltSave">Save to the list</button><button class="btn sm hide" id="ltCancel">Cancel edit</button><span id="ltMsg" class="kbd"></span></div>
-   <h2 style="margin:16px 0 6px;font-size:13px;color:var(--mut)">YOUR LIST</h2><div id="ltList"></div>
+   <h2 style="margin:16px 0 6px;font-size:13px;color:var(--mut)">Your list</h2><div id="ltList"></div>
  </div></section></div>
  <div class="col"><section class="panel grow"><div class="ph"><h2>How it looks</h2></div><div class="pb">
    <div class="ltprev" id="ltPrevBox"><div id="ltPrev" class="ltroot on"></div></div>
@@ -5082,7 +5222,7 @@ dialog input[type=text],dialog textarea,dialog select{width:100%;padding:9px 11p
    <div><label class="l">Hide by itself after (seconds, 0 = stay until I hide it)</label><input type="number" id="ltHold" min="0" max="120" class="lyrform-in" style="width:100%"></div></div>
    <label class="l">Size: <span id="ltSizeV">100</span>%</label><input type="range" id="ltSize" min="60" max="160" step="5" value="100">
    <p class="kbd" style="margin-top:12px">It slides in over whatever is on the Output screen: scripture, lyrics, slides, a video or a blank screen.</p>
-   <h2 style="margin:14px 0 6px;font-size:13px;color:var(--mut)">FOR YOUR LIVESTREAM</h2>
+   <h2 style="margin:14px 0 6px;font-size:13px;color:var(--mut)">For your livestream</h2>
    <p class="kbd">In OBS (or similar), add a <b>Browser source</b> with this address. It is see-through and shows only the lower third, so it sits over your camera picture.</p>
    <div class="row"><input type="text" id="ltUrl" class="lyrform-in" style="flex:1;min-width:0" readonly><button class="btn sm" id="ltCopy">Copy</button></div>
  </div></section></div></div></div>
@@ -5135,17 +5275,19 @@ dialog input[type=text],dialog textarea,dialog select{width:100%;padding:9px 11p
 <div class="gut" data-g="sb" title="Drag to make the Live output wider or narrower"></div>
 <aside id="liveSide"><section class="panel grow livep"><div class="ph"><h2>Live output</h2>
     <div class="seg" id="seg"><button id="vOne">One verse</button><button id="vMany">Several verses</button></div></div><div class="pb">
-   <div class="scrwrap"><div class="screen"><div class="badge" id="badge"><i></i><span id="badgeT">CLEARED</span></div><iframe id="pvf"></iframe></div></div>
+   <div class="scrwrap"><div class="badge" id="badge"><i></i><span id="badgeT">CLEARED</span></div><div class="screen"><iframe id="pvf"></iframe></div></div>
    <div id="camPill" class="hide camline"><span>&#127909; Camera is on the screen</span><button class="btn sm" id="camPillOff">Take off</button></div>
    <div class="where"><b id="wLab">&mdash;</b><span id="wSub"></span></div>
    <div class="row" style="margin-top:8px"><span class="kbd">Show scripture on</span><div class="seg" id="routeSeg"><button id="rOwn">Our screen</button><button id="rPP">ProPresenter</button><button id="rBoth">Both</button></div></div>
+   <div class="row" style="margin-top:8px"><span class="kbd">Scripture shows as</span><div class="seg" id="layScr"><button data-v="full">Full screen</button><button data-v="lower">Lower third</button></div></div>
+   <div class="row" style="margin-top:8px"><span class="kbd">Lyrics show as</span><div class="seg" id="laySly"><button data-v="full">Full screen</button><button data-v="lower">Lower third</button></div></div>
    <div id="ppRouteErr" class="msg hide" style="margin-top:6px;font-size:13px"></div>
    <div class="row hide" id="verRow" style="margin-top:8px"><span class="kbd">Bible version</span><select id="verSel" class="sel"></select><span class="kbd">Compare with</span><select id="cmpSel" class="sel"></select></div>
    <div class="navrow"><button class="btn big" id="prev">&#8249; Back</button><button class="btn big pri" id="next">Next verse &#8250;</button></div>
    <div class="row"><button class="btn" id="clear">Clear</button><button class="btn" id="black">Black</button><button class="btn" id="resume">Show again</button>
     <span style="flex:1"></span><button class="btn sm" id="iprev" title="Previous queue item">&#8593; Item</button><button class="btn sm" id="inext" title="Next queue item">&#8595; Item</button>
     <button class="btn sm" id="smaller">A&minus;</button><button class="btn sm" id="bigger">A+</button></div>
-   <div class="kbd" style="margin-top:8px"><kbd>&rarr;</kbd> / <kbd>Space</kbd> / <kbd>PgDn</kbd> next verse &nbsp; <kbd>&larr;</kbd> / <kbd>PgUp</kbd> back &nbsp; <kbd>&darr;</kbd> <kbd>&uarr;</kbd> next / previous queue item &nbsp; <kbd>C</kbd> clear &nbsp; <kbd>B</kbd> black &nbsp; <kbd>/</kbd> search</div></div></section></aside></div>
+   <details class="keys"><summary>Keyboard shortcuts</summary><div class="kbd"><kbd>&rarr;</kbd> / <kbd>Space</kbd> / <kbd>PgDn</kbd> next verse &nbsp; <kbd>&larr;</kbd> / <kbd>PgUp</kbd> back &nbsp; <kbd>&darr;</kbd> <kbd>&uarr;</kbd> next / previous queue item &nbsp; <kbd>C</kbd> clear &nbsp; <kbd>B</kbd> black &nbsp; <kbd>/</kbd> search</div></details></div></section></aside></div>
 
 <dialog id="pland" style="max-width:920px"><div class="row" style="justify-content:space-between"><h2 style="margin:0">Set up this service</h2><button class="btn sm" id="planClose">Close</button></div>
  <p class="kbd" style="margin:6px 0">Add this week&rsquo;s Word files (the schedule, the exhortation, the testimonies, sermon notes&hellip;). I will read the programme and the scriptures, and set up the service order and the queue for you. You see everything first and choose what to keep.</p>
@@ -5251,7 +5393,7 @@ function drawVersions(S){
   $$('#s-versions [data-del]').forEach(b=>b.onclick=()=>{if(confirm('Remove this Bible version from the app?'))api('/api/bible/remove',{id:b.dataset.del});});}
 $('#setbtn').onclick=()=>{const s=ST.settings;$('#s-theme').innerHTML=allThemes().map(t=>`<option value="${t.id}">${esc(t.name)}</option>`).join('');$('#s-theme').value=s.theme;$('#s-font').value=s.font;$('#s-align').value=s.align;$('#s-maxch').value=s.maxch;$('#s-vnums').checked=s.vnums;$('#s-showver').checked=s.show_version!==false;drawVersions(ST);setTab('gen');$('#setd').showModal();};
 $('#s-close').onclick=()=>$('#setd').close();
-function setTab(t){$$('#setTabs button').forEach(b=>b.classList.toggle('on',b.dataset.s===t));$('#set-gen').classList.toggle('hide',t!=='gen');$('#set-bib').classList.toggle('hide',t!=='bib');$('#set-thm').classList.toggle('hide',t!=='thm');$('#setd').style.maxWidth=t==='thm'?'1040px':'';if(t==='thm')thPick(ST.settings.theme);}
+function setTab(t){$$('#setTabs button').forEach(b=>b.classList.toggle('on',b.dataset.s===t));$('#set-gen').classList.toggle('hide',t!=='gen');$('#set-str').classList.toggle('hide',t!=='str');$('#set-bib').classList.toggle('hide',t!=='bib');$('#set-thm').classList.toggle('hide',t!=='thm');$('#setd').style.maxWidth=t==='thm'?'1040px':'';if(t==='thm')thPick(ST.settings.theme);}
 $$('#setTabs button').forEach(b=>b.onclick=()=>setTab(b.dataset.s));
 $('#s-save').onclick=async()=>{await api('/api/settings',{theme:$('#s-theme').value,font:$('#s-font').value,align:$('#s-align').value,maxch:+$('#s-maxch').value||520,vnums:$('#s-vnums').checked,show_version:$('#s-showver').checked});$('#setd').close();};
 $('#remotebtn').onclick=()=>{drawLan();$('#remd').showModal();};$('#remclose').onclick=()=>$('#remd').close();
@@ -5335,7 +5477,7 @@ function drawTimerList(){
   $('#tlist').innerHTML=I.items.map((it,i)=>{const cls=I.started&&i<I.idx?'done':(i===I.idx?'cur':''),n=(it.actions||[]).length;
    return `<div class="tl ${cls}"><span style="width:16px">${i<I.idx?'\u2713':(i===I.idx?'\u25b6':'')}</span><span>${esc(it.title)}</span><small>${it.min} min${it.start?' \u00b7 '+esc(it.start):''}</small>${n?`<button class="btn sm" data-run="${i}" title="Run this item's actions now">\u26a1 ${n}</button>`:''}</div>`;}).join('');
   $$('#tlist [data-run]').forEach(b=>b.onclick=()=>tcmd('run',{idx:+b.dataset.run}));
-  $('#tevents').innerHTML=(ST.events&&ST.events.length)?('<div class="kbd" style="margin-bottom:2px">RECENT ACTIONS</div>'+ST.events.slice(0,6).map(e=>`<div class="ev"><span class="${e.ok?'ok':'no'}">${e.ok?'\u2713':'\u2717'}</span><span style="flex:1">${esc(e.detail)} <small>${esc(e.title)}${e.note?' \u00b7 '+esc(e.note):''}</small></span><small>${e.t}</small></div>`).join('')):'';
+  $('#tevents').innerHTML=(ST.events&&ST.events.length)?('<div class="kbd" style="margin-bottom:2px">Recent actions</div>'+ST.events.slice(0,6).map(e=>`<div class="ev"><span class="${e.ok?'ok':'no'}">${e.ok?'\u2713':'\u2717'}</span><span style="flex:1">${esc(e.detail)} <small>${esc(e.title)}${e.note?' \u00b7 '+esc(e.note):''}</small></span><small>${e.t}</small></div>`).join('')):'';
 }
 const tOpts=()=>api('/api/timer',{cmd:'options',auto:$('#tAuto').checked,rehearsal:$('#tRehearse').checked,stage_warn:$('#tStage').checked});
 $('#tAuto').onchange=tOpts;$('#tRehearse').onchange=tOpts;$('#tStage').onchange=tOpts;
@@ -5622,7 +5764,7 @@ function lyrRender(force){
   const sg=curSong(),l=ST&&ST.live,k=JSON.stringify([SG.map(x=>[x.id,x.title]),SLST,CS,LMODE,l&&l.mode==='slide'&&l.slide?[l.slide.deck,l.slide.id]:0,ST&&ST.settings.theme,ST&&ST.settings.media]);if(!force&&k===LKEY)return;if(!force&&document.activeElement&&document.activeElement.closest&&document.activeElement.closest('#lyrForm'))return;LKEY=k;
   $('#v-lyr').classList.toggle('edit',LMODE==='e');$$('#lyMode button').forEach(b=>b.classList.toggle('on',b.dataset.m===LMODE));
   lyrLists();$('#lyTitle').textContent=sg?sg.title:'Lyrics';$('#lyrForm').classList.toggle('hide',LMODE!=='e'||!sg);
-  $('#lyHelp').innerHTML=!sg?'':LMODE==='e'?'Edit the words and the order. Changes save by themselves and show on the screen at once if that part is live.':'Click a slide to put it on the screen, then use <kbd>→</kbd> / <kbd>←</kbd>. The play order is shown above.';
+  $('#lyHelp').innerHTML=!sg?'':LMODE==='e'?'Edit the words and the order. Changes save by themselves and show on the screen at once if that part is live.':'Click a slide to put it on the screen, then use <kbd>→</kbd> / <kbd>←</kbd>.';
   lyrChips();lyrGrid();if(LMODE==='e'&&sg)lyrForm();}
 function lyrChips(){const sg=curSong(),box=$('#lyChips');if(!sg){box.innerHTML='';return;}const lab=id=>{const p=sg.parts.find(x=>x.id===id);return p?abbr(p.label):'?';};
   box.innerHTML=sg.order.map((id,i)=>`<span class="lchip" data-i="${i}" ${LMODE==='e'?'draggable="true"':''} title="${esc((sg.parts.find(x=>x.id===id)||{}).label||'')}">${esc(lab(id))}${LMODE==='e'?'<i data-x="'+i+'">✕</i>':''}</span>`).join('')+(LMODE==='e'?sg.parts.map(p=>`<span class="lchip add" data-p="${p.id}" title="Add ${esc(p.label)} to the order">+ ${esc(abbr(p.label))}</span>`).join(''):'');
@@ -5977,7 +6119,7 @@ async function planRefresh(day){
   if(r.items.length){h+=`<h2 style="font-size:13px;color:var(--mut);margin:10px 0 4px">SERVICE ORDER — ${r.items.length} items</h2>`+r.items.map((it,i)=>{
      const sg=(r.suggest[String(i)]||[]).map((x,k)=>`<label class="kbd" style="display:block;margin-left:62px"><input type="checkbox" data-sg="${i}:${k}" ${x.default?'checked':''}> ⚡ ${esc(x.label)} when this item starts</label>`).join('');
      return `<div class="pi" style="cursor:default"><b style="min-width:48px;color:var(--ink)">${esc(it.start||'')}</b><span class="grow">${esc(it.title)} <small>${it.min} min${it.who?' · '+esc(it.who):''}</small></span></div>${sg}`;}).join('');}
-  if(r.groups.length){h+='<h2 style="font-size:13px;color:var(--mut);margin:14px 0 4px">SCRIPTURES</h2>'+r.groups.map((g,gi)=>`<div style="margin:6px 0"><label><input type="checkbox" data-gall="${gi}" checked> <b>${esc(g.file.replace(/\.docx$/i,''))}</b> <small style="color:var(--mut)">${esc(g.part)} · ${g.refs.length}</small></label>`+
+  if(r.groups.length){h+='<h2 style="font-size:13px;color:var(--mut);margin:14px 0 4px">Scriptures</h2>'+r.groups.map((g,gi)=>`<div style="margin:6px 0"><label><input type="checkbox" data-gall="${gi}" checked> <b>${esc(g.file.replace(/\.docx$/i,''))}</b> <small style="color:var(--mut)">${esc(g.part)} · ${g.refs.length}</small></label>`+
      g.refs.map((x,ri)=>`<label class="rf ${x.found?'':'dim'}" style="margin-left:18px"><input type="checkbox" data-g="${gi}:${ri}" ${x.found?'checked':'disabled'}><b>${esc(x.label)}</b><small>${x.found?(x.count?x.count+' verse'+(x.count>1?'s':''):''):'not in the loaded Bible'}</small></label>`).join('')+'</div>').join('');}
   $('#planBody').innerHTML=h||'<div class="empty" style="padding:10px">Nothing to set up yet — add a file above.</div>';
   $$('#planBody [data-gall]').forEach(c=>c.onchange=()=>$$(`#planBody [data-g^="${c.dataset.gall}:"]:not(:disabled)`).forEach(x=>x.checked=c.checked));
@@ -6022,12 +6164,38 @@ function drawVerSel(S){
 $('#verSel').onchange=e=>api('/api/bible/set',{active:e.target.value});
 $('#cmpSel').onchange=e=>api('/api/bible/set',{compare:e.target.value||null});
 /* ---------- state ---------- */
+
+const UI_ICONS={
+ scr:'<path d="M2 4h6a4 4 0 0 1 4 4v12a3 3 0 0 0-3-3H2z"/><path d="M22 4h-6a4 4 0 0 0-4 4v12a3 3 0 0 1 3-3h7z"/>',
+ tim:'<circle cx="12" cy="13" r="8"/><path d="M12 9v4l2.5 2M9 2h6"/>',
+ pp:'<path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/>',
+ sld:'<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/>',
+ lyr:'<path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>',
+ cam:'<rect x="2" y="6" width="13" height="12" rx="2"/><path d="M22 8l-5 3.5v1L22 16z"/>',
+ sm:'<rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v4"/>',
+ qt:'<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
+ lt:'<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 13h18M7 17h5"/>',
+ med:'<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="M21 15l-5-5L5 21"/>',
+ openout:'<rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/>',
+ openstage:'<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+ remotebtn:'<rect x="7" y="2" width="10" height="20" rx="2"/><path d="M12 18h.01"/>',
+ planbtn:'<rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/>',
+ layReset:'<path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/>',
+ setbtn:'<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h0a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h0a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v0a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>',
+ themeBtn:'<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M6.3 17.7l-1.4 1.4M19.1 4.9l-1.4 1.4"/>',
+ quit:'<path d="M18.4 6.6a9 9 0 1 1-12.8 0M12 2v10"/>'};
+(function(){const svg=k=>'<svg class="ico" viewBox="0 0 24 24" aria-hidden="true">'+UI_ICONS[k]+'</svg>';
+  $$('#mainTabs>button[data-v]').forEach(b=>{const k=b.dataset.v;if(UI_ICONS[k]){const t=b.textContent.replace(/^\S+\s+/,'');b.title=t;b.innerHTML=svg(k)+'<span>'+t+'</span>';}});
+  Object.keys(UI_ICONS).forEach(k=>{const b=document.getElementById(k);if(b&&b.tagName==='BUTTON'){const t=b.textContent.replace(/^\S+\s*/,'').trim();b.innerHTML=svg(k)+(t&&k!=='layReset'&&k!=='themeBtn'?'<span>'+t+'</span>':'');if(k==='quit')b.innerHTML=svg(k)+'<span>Quit</span>';}});
+  $$('#mainTabs .acts .btn').forEach(b=>{if(!b.title)b.title=(b.textContent||'').trim();});const th=document.getElementById('themeBtn');if(th)th.title='Switch between dark and light';const lr=document.getElementById('layReset');if(lr)lr.setAttribute('aria-label','Reset panel sizes');
+})();
 const LTD={items:[],style:'bar',accent:'#6d5dfc',pos:'left',size:100,hold:8};let LTEDIT='',LTRK='';
 function ltCfg(){return Object.assign({},LTD,(ST&&ST.settings&&ST.settings.lt)||{});}
 function ltForm(){return {style:$('#ltStyle').value,accent:$('#ltAcc').value,pos:$('#ltPos').value,size:+$('#ltSize').value};}
 function ltPrev(){const b=$('#ltPrevBox');if(!b||!b.clientHeight)return;ltBuild($('#ltPrev'),$('#ltL1').value||'Pastor John Smith',$('#ltL2').value||'Senior Pastor',ltForm(),b.clientHeight/100);$('#ltPrev').classList.add('on');}
 function ltRender(){
   if(!$('#ltList'))return;const c=ltCfg(),lt=(ST&&ST.lt)||{};
+  if(ST&&ST.dkey){const o=location.origin+'/output?obs=1&t='+ST.dkey;$('#ltUrl').value=location.origin+'/output?lt=only&t='+ST.dkey;$('#obsU1').value=o;$('#obsU2').value=o+'&clear=1';$('#obsU3').value=$('#ltUrl').value;}
   $('#mainTabs>[data-v="lt"]').classList.toggle('rec',!!lt.on);
   $('#ltStat').classList.toggle('on',!!lt.on);$('#ltHide').classList.toggle('hide',!lt.on);
   $('#ltStatT').innerHTML=lt.on?('<b>On the screen:</b> '+esc(lt.l1)+(lt.l2?' &middot; '+esc(lt.l2):'')):'Nothing on the screen.';
@@ -6035,7 +6203,7 @@ function ltRender(){
   $('#ltList').innerHTML=c.items.length?c.items.map(it=>{const on=lt.on&&lt.id===it.id;return '<div class="ltrow'+(on?' live':'')+'" data-id="'+it.id+'"><div class="ltx"><b>'+esc(it.l1||'(no name)')+'</b><span>'+esc(it.l2)+'</span></div><button class="btn sm '+(on?'':'live')+'" data-a="'+(on?'hide':'show')+'">'+(on?'Hide':'Show')+'</button><button class="btn sm" data-a="edit">Edit</button><button class="btn sm" data-a="del" title="Delete">&times;</button></div>';}).join(''):'<div class="empty">Type a name and title above, press <b>Save to the list</b>, and it will be here for next time.</div>';
   const ae=document.activeElement&&document.activeElement.id;
   if(ae!=='ltStyle')$('#ltStyle').value=c.style;if(ae!=='ltAcc')$('#ltAcc').value=c.accent;if(ae!=='ltPos')$('#ltPos').value=c.pos;if(ae!=='ltSize'){$('#ltSize').value=c.size;}$('#ltSizeV').textContent=c.size;if(ae!=='ltHold')$('#ltHold').value=c.hold;
-  $('#ltUrl').value=location.origin+'/output?lt=only&t='+T;ltPrev();
+  ltPrev();
 }
 let UPD_LATER=false,UPD_GONE=false;
 function drawUpd(S){
@@ -6045,6 +6213,7 @@ function drawUpd(S){
   if(show&&!UPD_GONE)bar.innerHTML='<span class="grow">&#127381; <b>Sunday Control '+esc(u.ver)+'</b> is ready to download. You have '+esc(u.cur)+'.</span><button class="btn sm pri" id="updDl">Download update</button><button class="btn sm" id="updNotes">What&rsquo;s new</button><button class="btn sm" id="updLater">Later</button><a class="sk" id="updSkip">Skip this version</a>';
   const t=$('#updTxt');if(t){t.textContent=u.avail?('Version '+u.ver+' is available. You have '+u.cur+'.'+(u.skipped?' (You chose to skip it.)':'')):u.err==='offline'?('You have version '+u.cur+'. Could not reach the internet to check.'):u.err?('You have version '+u.cur+'. Could not read the latest version just now.'):u.ver?('You are up to date: version '+u.cur+'.'):('You have version '+u.cur+'.');$('#updAuto').checked=u.on!==false;}
 }
+$$('#layScr button').forEach(b=>b.onclick=()=>api('/api/layout',{lay_scr:b.dataset.v}));$$('#laySly button').forEach(b=>b.onclick=()=>api('/api/layout',{lay_sly:b.dataset.v}));
 (function(){
   const msg=t=>{$('#ltMsg').textContent=t;setTimeout(()=>{if($('#ltMsg').textContent===t)$('#ltMsg').textContent='';},3500);};
   const vals=()=>({l1:$('#ltL1').value.trim(),l2:$('#ltL2').value.trim()});
@@ -6060,6 +6229,7 @@ function drawUpd(S){
   const sv=()=>{clearTimeout(sv.t);sv.t=setTimeout(()=>api('/api/lt/style',Object.assign(ltForm(),{hold:+$('#ltHold').value||0})),150);};
   ['ltStyle','ltAcc','ltPos','ltHold'].forEach(i=>$('#'+i).onchange=sv);$('#ltAcc').oninput=()=>{ltPrev();sv();};$('#ltSize').oninput=()=>{$('#ltSizeV').textContent=$('#ltSize').value;ltPrev();sv();};
   ['ltStyle','ltPos'].forEach(i=>$('#'+i).addEventListener('change',ltPrev));
+  $$('.obscp').forEach(b=>b.onclick=async()=>{const i=$('#'+b.dataset.i);try{await navigator.clipboard.writeText(i.value);$('#obsMsg').textContent='Address copied.';}catch(e){i.select();$('#obsMsg').textContent='Press Ctrl+C to copy.';}});
   $('#ltCopy').onclick=()=>{$('#ltUrl').select();try{document.execCommand('copy');msg('Copied.');}catch(e){}};
   document.querySelector('#mainTabs>[data-v="lt"]').addEventListener('click',()=>setTimeout(ltPrev,60));
 })();
@@ -6071,7 +6241,7 @@ document.addEventListener('click',async e=>{const id=e.target&&e.target.id;if(id
  else if(id==='updNow'){$('#updTxt').textContent='Checking\u2026';await api('/api/update',{action:'check'});drawUpd(ST);}
  else if(id==='updAuto'){await api('/api/update',{action:'auto',on:$('#updAuto').checked});}});
 function render(S){
-  drawUpd(S);ltRender();drawPP(S);$('#verTag').textContent=S.update?'v'+S.update.cur:'';
+  drawUpd(S);ltRender();drawPP(S);$$('#layScr button').forEach(b=>b.classList.toggle('on',b.dataset.v===(S.settings.lay_scr||'full')));$$('#laySly button').forEach(b=>b.classList.toggle('on',b.dataset.v===(S.settings.lay_sly||'full')));$('#verTag').textContent=S.update?'v'+S.update.cur:'';
   $('#tAuto').checked=S.runsheet.auto!==false;$('#tRehearse').checked=!!S.runsheet.rehearsal;$('#tStage').checked=!!S.runsheet.stage_warn;$('#chipReh').classList.toggle('hide',!S.runsheet.rehearsal);
   const L=S.live;
   const nv=(S.bible.versions||[]).length;
@@ -6080,9 +6250,9 @@ function render(S){
   $('#vOne').classList.toggle('on',S.settings.view!=='group');$('#vMany').classList.toggle('on',S.settings.view==='group');
   $('#next').textContent=S.live.mode==='slide'?'Next slide \u203a':S.settings.view==='group'?'Next screen \u203a':'Next verse \u203a';
   const showing=L.mode==='scripture',isMedia=L.mode==='media'&&!!L.media,isSlide=L.mode==='slide'&&!!L.slide;
-  $('#badge').classList.toggle('on',showing||isMedia||isSlide);$('#badgeT').textContent=(showing||isMedia||isSlide)?'LIVE':(L.mode==='black'?'BLACK':'CLEARED');
+  $('#badge').classList.toggle('on',showing||isMedia||isSlide);$('.livep').classList.toggle('onair',showing||isMedia||isSlide);$('#badgeT').textContent=(showing||isMedia||isSlide)?'LIVE':(L.mode==='black'?'BLACK':'CLEARED');
   const multiV=(S.bible.versions||[]).length>1&&S.settings.show_version!==false;
-  $('#wLab').textContent=isSlide?('\u25a4 '+L.slide.deckname):isMedia?('\u25b6 '+L.media.name):(showing?L.label+(L.ver2?'  \u00b7 '+L.ver+' / '+L.ver2:(multiV&&L.ver?'  \u00b7 '+L.ver:'')):'\u2014');
+  $('#wLab').textContent=isSlide?L.slide.deckname:isMedia?L.media.name:(showing?L.label+(L.ver2?'  \u00b7 '+L.ver+' / '+L.ver2:(multiV&&L.ver?'  \u00b7 '+L.ver:'')):'\u2014');
   $('#wSub').textContent=isSlide?((L.slide.label?L.slide.label+' \u00b7 ':'')+'slide '+(L.slide.idx+1)+' of '+L.slide.n):isMedia?(L.media.kind==='video'?(L.media.paused?'video paused':'video playing'):'picture on screen'):showing?(L.pagecount>1?('verse '+(L.page+1)+' of '+L.pagecount+' in '+L.plabel):(L.pagecount===1?'':'reading on')):'';
   $('#queue').innerHTML=S.queue.map((q,i)=>`<div class="qi ${q.id===L.qid?'on':''}" data-s="${q.id}"><span class="n">${q.id===L.qid?'\u25b6':i+1}</span>
     <span class="lab"><b>${esc(q.label)}</b><small>${q.n} verse${q.n>1?'s':''}${q.verlabel?' \u00b7 '+esc(q.verlabel):''}</small></span>

@@ -1,6 +1,10 @@
 # Changelog
 
 ## 1.3.0
+- Simpler screens: the "(1/3)" counter is gone from the verse reference on the Output screen, and from the names of song slides that were split in two (a split slide is now just "Verse 4"). The strip of play-order chips on the Lyrics tab is only shown while you are editing a song.
+- New look. A calmer graphite palette, one set of clean line icons in place of the emoji, tidier buttons, panels, tabs and dialogs, and sentence-case headings. The live preview gets a red rim when something is on the screen, and the keyboard shortcuts fold away until you need them. On smaller windows the tabs show icons only (the open tab keeps its name, and hovering shows the others).
+- New: scripture and song lyrics can now be shown **full screen or as a lower third** (a bar at the bottom of the screen). Choose for each under *Show scripture on* in the live panel on the right; the change shows at once. Scripture in a lower third uses shorter screens so the words stay a readable size. Use it with the "Words only, see-through" OBS address to lay the words over your camera.
+- New: **Streaming** tab in Settings. Three permanent addresses for an OBS Browser source: the whole Output screen, the words only on a see-through background, and the lower thirds only. They never change between Sundays and can only look at the screen, not control the app.
 - New **Lower thirds** tab: show a name and title bar over the Output screen (scripture, lyrics, slides, video or blank). Save a list of people, choose one of three looks, a colour, the position and size, and have it hide by itself after a few seconds (or stay until you hide it).
 - For livestreams: a see-through address (`/output?lt=only`) that you can add to OBS as a Browser source. It shows only the lower third.
 

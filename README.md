@@ -44,6 +44,14 @@ To put a video behind the words, go to **Media → Video behind the words**, cho
 3. **Optional: ProPresenter.** On the ProPresenter tab, enter the address and port shown in ProPresenter's *Network* settings.
 4. **Optional: phone remote.** Click **Phone** and open the address it shows in your phone's browser. The first time, allow the app through Windows Firewall on *private* networks.
 
+## Full screen or lower third
+
+In the live panel on the right, **Scripture shows as** and **Lyrics show as** each have a **Full screen** and a **Lower third** button. In a lower third the words sit in a bar at the bottom of the screen, using the colour you chose on the Lower thirds tab. You can change it while something is live.
+
+## Using it in OBS (livestream)
+
+Open **Settings → Streaming**. In OBS add a **Browser** source, paste one of the three addresses and set the size to 1920 x 1080: the whole Output screen, the words only (see-through, to lay over your camera), or the lower thirds only (see-through). The addresses never change between Sundays, and they can only look at the screen, not control the app. OBS has to be on the same PC. Videos behind the words play in OBS once they have been converted by the app.
+
 To show a name on screen, open the **Lower thirds** tab, type a name and title and press **Show now**, or **Save to the list** and press **Show** next to it later. For a livestream, copy the address at the bottom of that tab into an OBS *Browser source*; it is see-through and shows only the lower third.
 
 ## Sermon transcription (offline)
