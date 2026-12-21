@@ -1,6 +1,10 @@
 # Changelog
 
 ## 1.3.0
+- Fixed: changing *Scripture shows as* or *Lyrics show as* no longer sends the scripture back to the first verse you searched. It stays on the verse you are on, and changing the lyrics setting never touches the scripture.
+- Fixed: *Most characters on one screen* can now be set as low as 40 (it used to jump back to 150). There is a separate limit for lower thirds in Settings -> General.
+- New: the scripture and lyrics lower third can sit at the **top or bottom** of the screen, and you choose its height and how solid the bar is (Lower thirds tab). It is also smaller by default (about a fifth of the screen). The name lower third can go top or bottom too.
+- Fixed: the Copy buttons in Settings -> Streaming now copy in the app window, and the Settings window stays the same size when you switch tabs.
 - Simpler screens: the "(1/3)" counter is gone from the verse reference on the Output screen, and from the names of song slides that were split in two (a split slide is now just "Verse 4"). The strip of play-order chips on the Lyrics tab is only shown while you are editing a song.
 - New look. A calmer graphite palette, one set of clean line icons in place of the emoji, tidier buttons, panels, tabs and dialogs, and sentence-case headings. The live preview gets a red rim when something is on the screen, and the keyboard shortcuts fold away until you need them. On smaller windows the tabs show icons only (the open tab keeps its name, and hovering shows the others).
 - New: scripture and song lyrics can now be shown **full screen or as a lower third** (a bar at the bottom of the screen). Choose for each under *Show scripture on* in the live panel on the right; the change shows at once. Scripture in a lower third uses shorter screens so the words stay a readable size. Use it with the "Words only, see-through" OBS address to lay the words over your camera.

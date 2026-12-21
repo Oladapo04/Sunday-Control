@@ -43,7 +43,7 @@ import urllib.error
 import urllib.request
 from urllib.parse import parse_qs, quote, urlparse
 
-APP_VERSION = "1.3.0"
+APP_VERSION = "1.3.2"
 _DATA_ROOT = os.environ.get("APPDATA") or os.path.join(os.path.expanduser("~"), ".config")
 APP_DIR = os.path.join(_DATA_ROOT, "Sunday Control")
 _OLD_DIR = os.path.join(_DATA_ROOT, "CHOP Generator", "Sunday Control")      # where earlier versions kept their files
@@ -760,7 +760,7 @@ def media_cleanup():
 
 # ---- lower thirds: a name / title bar over the Output screen ------------------
 LT = {"on": False, "l1": "", "l2": "", "id": "", "n": 0}
-LT_DEF = {"items": [], "style": "bar", "accent": "#6d5dfc", "pos": "left", "size": 100, "hold": 8}
+LT_DEF = {"items": [], "style": "bar", "accent": "#6d5dfc", "pos": "left", "vpos": "bottom", "size": 100, "hold": 8}
 
 
 def lt_cfg():
@@ -859,6 +859,8 @@ def api_lt_style(req):
             c["accent"] = req["accent"]
         if req.get("pos") in ("left", "center", "right"):
             c["pos"] = req["pos"]
+        if req.get("vpos") in ("top", "bottom"):
+            c["vpos"] = req["vpos"]
         if "size" in req:
             c["size"] = max(60, min(160, int(req["size"])))
         if "hold" in req:
@@ -1463,7 +1465,7 @@ VER = [1]
 LAST_SEEN = [time.time()]
 
 DEFAULT_SETTINGS = {"theme": "dark", "font": "Segoe UI", "vnums": False, "maxch": 520, "align": "center", "view": "verse",
-                    "show_version": True, "themes": [], "media": [], "upd_check": True, "upd_skip": "", "lay_scr": "full", "lay_sly": "full"}
+                    "show_version": True, "themes": [], "media": [], "upd_check": True, "upd_skip": "", "lay_scr": "full", "lay_sly": "full", "lw_pos": "bottom", "lw_h": 20, "lw_op": 86, "lt_maxch": 200}
 SETTINGS = dict(DEFAULT_SETTINGS)
 LIVE = {"mode": "blank", "label": "", "qid": None, "page": 0, "pagecount": 0, "text": [], "scale": 1.0,
         "book": None, "chapter": None, "verse": None, "pstart": None, "pend": None, "plabel": "",
@@ -1561,6 +1563,30 @@ def show_cursor(book, c, v):
     pp_sync()
 
 
+def _page_limit():
+    """Most characters on one screen. A lower-third bar holds less, so it has its own (smaller) limit."""
+    full = int(SETTINGS.get("maxch", 520))
+    return min(full, int(SETTINGS.get("lt_maxch", 200))) if SETTINGS.get("lay_scr") == "lower" else full
+
+
+def redraw_live():
+    """Draw the scripture on the screen again after a display setting changed, staying on the same verse."""
+    global LIVE_PAGES
+    if LIVE["mode"] != "scripture" or not LIVE.get("book") or not PASSAGE.get("verses"):
+        bump()
+        return
+    if SETTINGS.get("view", "verse") == "verse" or not LIVE_PAGES:
+        show_cursor(LIVE["book"], LIVE["chapter"], LIVE["verse"])
+        return
+    first = LIVE["text"][0] if LIVE.get("text") else None
+    LIVE_PAGES = paginate(PASSAGE["verses"], _page_limit())
+    p = 0
+    if first:
+        p = next((i for i, pg in enumerate(LIVE_PAGES) if any(x["c"] == first["c"] and x["n"] == first["n"] for x in pg)), 0)
+    LIVE["pagecount"] = len(LIVE_PAGES)
+    set_page(p)
+
+
 def show_passage(label, verses, qid=None, book=None, vid=None, ranges=None):
     """Put a passage on the screen: one verse at a time (default) or several verses per screen."""
     global LIVE_PAGES
@@ -1571,7 +1597,7 @@ def show_passage(label, verses, qid=None, book=None, vid=None, ranges=None):
         LIVE_PAGES = []
         show_cursor(book, first["c"], first["n"])
         return
-    LIVE_PAGES = paginate(verses, min(int(SETTINGS.get("maxch", 520)), 200) if SETTINGS.get("lay_scr") == "lower" else int(SETTINGS.get("maxch", 520)))   # a lower-third bar holds less
+    LIVE_PAGES = paginate(verses, _page_limit())
     main = get_bible(_vid())
     t2, v2 = _second(book, LIVE_PAGES[0])
     LIVE.update(mode="scripture", label=label, book=book, chapter=first["c"], verse=first["n"], page=0,
@@ -1873,24 +1899,33 @@ def api_scale(req):
 
 def api_layout(req):
     """Choose whether scripture / song lyrics fill the screen or sit in a lower-third bar."""
+    redo = False
     for k in ("lay_scr", "lay_sly"):
-        if req.get(k) in ("full", "lower"):
+        if req.get(k) in ("full", "lower") and SETTINGS.get(k) != req[k]:
             SETTINGS[k] = req[k]
-    return api_settings({})
+            redo = redo or k == "lay_scr"                                  # only scripture needs redrawing; lyrics never touch it
+    if req.get("lw_pos") in ("top", "bottom"):
+        SETTINGS["lw_pos"] = req["lw_pos"]
+    if "lw_h" in req:
+        SETTINGS["lw_h"] = max(10, min(45, int(req["lw_h"])))
+    if "lw_op" in req:
+        SETTINGS["lw_op"] = max(0, min(100, int(req["lw_op"])))
+    _write(SETTINGS_PATH, SETTINGS)
+    if redo:
+        redraw_live()
+    else:
+        bump()
+    return {"ok": True}
 
 
 def api_settings(req):
     for k in DEFAULT_SETTINGS:
         if k in req:
             SETTINGS[k] = req[k]
-    SETTINGS["maxch"] = max(150, min(1500, int(SETTINGS["maxch"])))
+    SETTINGS["maxch"] = max(40, min(3000, int(SETTINGS["maxch"])))
+    SETTINGS["lt_maxch"] = max(40, min(3000, int(SETTINGS.get("lt_maxch") or 200)))
     _write(SETTINGS_PATH, SETTINGS)
-    if LIVE["mode"] == "scripture" and PASSAGE["verses"]:               # redraw what is on screen the new way
-        cur = (LIVE["chapter"], LIVE["verse"])
-        show_passage(PASSAGE["label"], PASSAGE["verses"], PASSAGE["qid"], PASSAGE["book"], LIVE.get("vid"), PASSAGE["ranges"])
-        if SETTINGS.get("view") == "verse" and any(x["c"] == cur[0] and x["n"] == cur[1] for x in PASSAGE["verses"]):
-            show_cursor(PASSAGE["book"], *cur)
-    bump()
+    redraw_live()                                                        # same verse, drawn the new way
     return {"ok": True}
 
 
@@ -4221,7 +4256,7 @@ def run_qt(url):
             A = QWebEngineSettings.WebAttribute
             for name, val in (("PlaybackRequiresUserGesture", False), ("FullScreenSupportEnabled", True),
                               ("JavascriptCanOpenWindows", True), ("LocalStorageEnabled", True),
-                              ("ScreenCaptureEnabled", False)):
+                              ("ScreenCaptureEnabled", False), ("JavascriptCanAccessClipboard", True), ("JavascriptCanPaste", True)):
                 with contextlib.suppress(Exception):
                     st.setAttribute(getattr(A, name), val)
 
@@ -4487,7 +4522,9 @@ def main():
 LT_CSS = r"""
 .ltroot{--u:10px;--lta:#6d5dfc;--lts:1;display:flex;box-sizing:border-box;pointer-events:none;font-family:"Segoe UI",system-ui,Arial,sans-serif;position:absolute;left:0;right:0;bottom:7%;padding:0 6%}
 #lt.ltroot{position:fixed;bottom:7vmin;padding:0 6vmin;z-index:8}
+#lt.ltroot.top{bottom:auto;top:7vmin}.ltprev .ltroot.top{bottom:auto;top:9%}
 .ltroot.l{justify-content:flex-start}.ltroot.c{justify-content:center;text-align:center}.ltroot.r{justify-content:flex-end;text-align:right}
+.ltroot.top .ltb{transform:translateY(calc(var(--u)*-4))}
 .ltb{max-width:82%;color:#fff;opacity:0;transform:translateY(calc(var(--u)*4));transition:transform .5s cubic-bezier(.2,.8,.2,1),opacity .4s;padding:calc(var(--u)*1.4*var(--lts)) calc(var(--u)*3*var(--lts))}
 .ltroot.on .ltb{opacity:1;transform:none}
 .lt1{font-weight:700;font-size:calc(var(--u)*4.6*var(--lts));line-height:1.15}
@@ -4501,7 +4538,7 @@ LT_CSS = r"""
 
 COMMON_JS = r"""
 function ltBuild(root,l1,l2,c,u){
-  root.className='ltroot '+({left:'l',center:'c',right:'r'}[c.pos]||'l')+(root.classList.contains('on')?' on':'');
+  root.className='ltroot '+({left:'l',center:'c',right:'r'}[c.pos]||'l')+(c.vpos==='top'?' top':'')+(root.classList.contains('on')?' on':'');
   root.style.setProperty('--lta',c.accent||'#6d5dfc');root.style.setProperty('--lts',(c.size||100)/100);root.style.setProperty('--u',u+'px');
   root.innerHTML='<div class="ltb s-'+(c.style||'bar')+'"><div class="lt1">'+esc(l1)+'</div>'+(l2?'<div class="lt2">'+esc(l2)+'</div>':'')+'</div>';
 }
@@ -4569,11 +4606,12 @@ body.vbg #txt,body.vbg #ref{text-shadow:0 .25vmin 1.6vmin rgba(0,0,0,.8),0 0 .6v
 #med{position:fixed;inset:0;z-index:5;background:#000;display:none}
 #cam{position:fixed;z-index:6;background:#000;display:none;border-radius:1vmin;box-shadow:0 .5vmin 3vmin rgba(0,0,0,.6)}body.black #cam{visibility:hidden}
 __LTCSS__
-body.lower{justify-content:flex-end}
-body.lower #box{flex:0 0 27vh;margin:0 5vmin;padding:1.6vmin 3vmin;background:rgba(8,10,18,.86);border-left:1.1vmin solid var(--lta,#6d5dfc)}
-body.lower #ref{margin:0 5vmin 5vmin;padding:.2vmin 3vmin 1.4vmin;background:rgba(8,10,18,.86);border-left:1.1vmin solid var(--lta,#6d5dfc)}
-body.lower #ref:empty{padding:0;margin-top:0;background:none;border:0}body.lower #box:has(+ #ref:empty){margin-bottom:5vmin}
-body.lower #txt,body.lower #ref{color:#fff!important;text-shadow:none}
+body.lower{justify-content:flex-end;--lwb:rgba(8,10,18,calc(var(--lwo,86)/100))}
+body.lower #box{box-sizing:border-box;flex:0 0 calc(var(--lwh,20vh)*.76);min-height:0;margin:0 5vmin;padding:1.2vmin 3vmin!important;background:var(--lwb);border-left:1.1vmin solid var(--lta,#6d5dfc)}
+body.lower #ref{margin:0 5vmin 4vmin;padding:.2vmin 3vmin 1.2vmin!important;background:var(--lwb);border-left:1.1vmin solid var(--lta,#6d5dfc)}
+body.lower #ref:empty{padding:0!important;margin-top:0;background:none;border:0}body.lower #box:has(+ #ref:empty){margin-bottom:4vmin}
+body.lower #txt,body.lower #ref{color:#fff!important;text-shadow:0 .2vmin 1.2vmin rgba(0,0,0,.65)}
+body.lower.lwtop{justify-content:flex-start}body.lower.lwtop #box{margin-top:4vmin}body.lower.lwtop #ref{margin-bottom:0}body.lower.lwtop #box:has(+ #ref:empty){margin-bottom:0}
 body.clear{background:transparent!important}body.clear #bgv,body.clear #dim{display:none!important}body.clear #txt,body.clear #ref{text-shadow:0 .25vmin 1.6vmin rgba(0,0,0,.85),0 0 .6vmin rgba(0,0,0,.7)}
 body.ltonly{background:transparent!important}body.ltonly #box,body.ltonly #ref,body.ltonly #bgv,body.ltonly #dim,body.ltonly #med,body.ltonly #cam,body.ltonly #hint{display:none!important}
 #hint{position:fixed;z-index:9;left:50%;bottom:4vh;transform:translateX(-50%);background:rgba(0,0,0,.7);color:#fff;padding:8px 16px;border-radius:8px;font:16px system-ui;transition:opacity .6s}
@@ -4586,9 +4624,9 @@ const preview=location.search.includes('preview=1'),LTONLY=location.search.inclu
 if(LTONLY)document.body.classList.add('ltonly');
 var LTK='',LTN=-1;
 function ltSync(S){
-  const el=$('#lt');if(!el)return;const lt=S.lt||{},c=Object.assign({style:'bar',accent:'#6d5dfc',pos:'left',size:100},(S.settings||{}).lt||{});
+  const el=$('#lt');if(!el)return;const lt=S.lt||{},c=Object.assign({style:'bar',accent:'#6d5dfc',pos:'left',vpos:'bottom',size:100},(S.settings||{}).lt||{});
   if(!lt.on){el.classList.remove('on');return;}
-  const u=Math.min(innerWidth,innerHeight)/100,k=JSON.stringify([lt.n,lt.l1,lt.l2,c.style,c.accent,c.pos,c.size,Math.round(u)]);
+  const u=Math.min(innerWidth,innerHeight)/100,k=JSON.stringify([lt.n,lt.l1,lt.l2,c.style,c.accent,c.pos,c.vpos,c.size,Math.round(u)]);
   if(k!==LTK){const fresh=lt.n!==LTN||!el.classList.contains('on');LTK=k;LTN=lt.n;
     if(fresh)el.classList.remove('on');ltBuild(el,lt.l1,lt.l2,c,u);void el.offsetWidth;requestAnimationFrame(()=>el.classList.add('on'));}
   else el.classList.add('on');
@@ -4600,7 +4638,7 @@ var LOWERNOW=false;
 function fit(){
   const L=ST.live;if(L.mode!=='scripture'&&!(L.mode==='slide'&&L.slide))return;
   const avail=box.clientHeight-(parseFloat(getComputedStyle(box).paddingTop)+parseFloat(getComputedStyle(box).paddingBottom));
-  let lo=12,hi=Math.min(innerWidth,innerHeight)*(LOWERNOW?6.2:((TH&&TH.maxSize)||16))/100,best=lo;
+  let lo=12,hi=Math.min(innerWidth,innerHeight)*(LOWERNOW?5.6:((TH&&TH.maxSize)||16))/100,best=lo;
   for(let k=0;k<14;k++){const mid=(lo+hi)/2;txt.style.fontSize=mid+'px';if(txt.offsetHeight<=avail){best=mid;lo=mid;}else hi=mid;}
   txt.style.fontSize=(best*(L.mode==='slide'?(L.slide.size||100)/100:(L.scale||1)))+'px';
 }
@@ -4642,7 +4680,7 @@ function render(S){
   const sk=Object.assign({},s,{media:(s.media||[]).map(m=>[m.id,m.kind,m.ext,m.size])});
   const k=JSON.stringify([L,sk,innerWidth,innerHeight]);if(k===key)return;key=k;camSync(L.cam);
   LOWERNOW=(L.mode==='scripture'&&s.lay_scr==='lower')||(L.mode==='slide'&&!!L.slide&&!L.slide.media&&String(L.slide.deck||'').startsWith('song:')&&s.lay_sly==='lower');
-  document.body.className=(L.mode==='black'?'black':'')+(CLEAR?' clear':'')+(LOWERNOW?' lower':'');document.body.style.setProperty('--lta',(s.lt&&s.lt.accent)||'#6d5dfc');
+  document.body.className=(L.mode==='black'?'black':'')+(CLEAR?' clear':'')+(LOWERNOW?' lower':'')+(LOWERNOW&&s.lw_pos==='top'?' lwtop':'');document.body.style.setProperty('--lta',(s.lt&&s.lt.accent)||'#6d5dfc');document.body.style.setProperty('--lwh',(s.lw_h||20)+'vh');document.body.style.setProperty('--lwo',s.lw_op==null?86:s.lw_op);
   TH=themeOf(s);applyTheme(TH,{root:document.body,dim:$('#dim'),box,txt,ref},'vmin',id=>'/media/'+id+'?t='+T);
   {const BV=s.bgvideo||{},byId=id=>(s.media||[]).find(m=>m.id===id&&m.kind==='video');let vm=null,dm=TH.dim!=null?TH.dim:0.35;
    if(L.mode==='slide'&&L.slide&&!L.slide.media){const sl0=L.slide;
@@ -4978,6 +5016,9 @@ input[type=file]{color:var(--mut);font-size:13px}input[type=file]::file-selector
 @media(max-width:1500px){.maintabs>button:not(.on) span{display:none}.maintabs>button{padding:0 11px!important}.maintabs .acts #setbtn span{display:none}}
 /* the play-order chips are only needed while editing a song */
 #v-lyr:not(.edit) .row:has(#lyChips){display:none}
+#setd[open]{display:flex;flex-direction:column;height:min(680px,92vh)}
+#setd>div[id^="set-"]{flex:1 1 auto;min-height:0;overflow:auto;padding-right:6px}
+#setd>.row:last-child{flex:none;padding-top:12px;border-top:1px solid var(--line);margin-top:10px!important}
 /* panels */
 .panel{border-radius:12px;background:var(--panel);border:1px solid var(--line)}
 .ph{padding:14px 16px 0}.ph h2{font-size:13.5px;letter-spacing:0;text-transform:none;color:var(--ink);font-weight:650}
@@ -5117,7 +5158,8 @@ dialog::backdrop{background:rgba(6,7,9,.66);backdrop-filter:blur(2px)}
  <div class="row"><div style="flex:1"><label class="l">Screen theme (design your own with the Themes button)</label><select id="s-theme"><option value="dark">White on black</option><option value="navy">White on navy</option><option value="light">Dark on white</option></select></div>
  <div style="flex:1"><label class="l">Font</label><select id="s-font"><option>Segoe UI</option><option>Arial</option><option>Georgia</option><option>Times New Roman</option><option>Verdana</option><option>Calibri</option><option>Candara</option></select></div></div>
  <div class="row"><div style="flex:1"><label class="l">Text position</label><select id="s-align"><option value="center">Centred</option><option value="left">Left</option></select></div>
- <div style="flex:1"><label class="l">Most characters on one screen (when showing several verses)</label><input type="text" id="s-maxch"></div></div>
+ <div style="flex:1"><label class="l">Most characters on one screen (when showing several verses)</label><input type="number" id="s-maxch" min="40" max="3000" step="10"></div></div>
+ <div class="row"><div style="flex:1"><label class="l">Most characters on one screen in a lower third</label><input type="number" id="s-ltmax" min="40" max="3000" step="10"></div><div style="flex:1"></div></div>
  <label class="l" style="color:var(--ink)"><input type="checkbox" id="s-vnums"> Show verse numbers when several verses are on one screen</label>
  <label class="l" style="color:var(--ink)"><input type="checkbox" id="s-showver"> Show the version name with the reference when more than one version is loaded</label>
   <div style="margin-top:14px;padding-top:10px;border-top:1px solid var(--line)"><label class="l" style="color:var(--ink);margin-top:0"><b>Updates</b></label><div class="kbd" id="updTxt"></div>
@@ -5218,10 +5260,16 @@ dialog::backdrop{background:rgba(6,7,9,.66);backdrop-filter:blur(2px)}
    <div class="ltprev" id="ltPrevBox"><div id="ltPrev" class="ltroot on"></div></div>
    <div class="two" style="margin-top:10px"><div><label class="l">Style</label><select id="ltStyle" class="sel"><option value="bar">Dark bar with a colour edge</option><option value="box">Solid colour box</option><option value="clean">Plain text with an underline</option></select></div>
    <div><label class="l">Colour</label><input type="color" id="ltAcc" style="width:100%;height:36px;border-radius:9px;border:1px solid var(--line);background:var(--panel2)"></div></div>
-   <div class="two"><div><label class="l">Position</label><select id="ltPos" class="sel"><option value="left">Left</option><option value="center">Centre</option><option value="right">Right</option></select></div>
-   <div><label class="l">Hide by itself after (seconds, 0 = stay until I hide it)</label><input type="number" id="ltHold" min="0" max="120" class="lyrform-in" style="width:100%"></div></div>
+   <div class="two"><div><label class="l">Side</label><select id="ltPos" class="sel"><option value="left">Left</option><option value="center">Centre</option><option value="right">Right</option></select></div>
+   <div><label class="l">Top or bottom</label><select id="ltV" class="sel"><option value="bottom">Bottom of the screen</option><option value="top">Top of the screen</option></select></div></div>
+   <label class="l">Hide by itself after (seconds, 0 = stay until I hide it)</label><input type="number" id="ltHold" min="0" max="120" class="lyrform-in" style="width:140px">
    <label class="l">Size: <span id="ltSizeV">100</span>%</label><input type="range" id="ltSize" min="60" max="160" step="5" value="100">
    <p class="kbd" style="margin-top:12px">It slides in over whatever is on the Output screen: scripture, lyrics, slides, a video or a blank screen.</p>
+   <h2 style="margin:16px 0 6px;font-size:13px;color:var(--mut)">Scripture and lyrics as a lower third</h2>
+   <p class="kbd">Used when <i>Scripture shows as</i> or <i>Lyrics show as</i> is set to Lower third. The live panel on the right shows the result.</p>
+   <div class="row" style="margin-top:6px;align-items:center"><span class="kbd" style="flex:0 0 96px">Position</span><div class="seg" id="lwPos"><button data-v="bottom">Bottom</button><button data-v="top">Top</button></div></div>
+   <label class="l">Height of the bar: <span id="lwHV">20</span>% of the screen</label><input type="range" id="lwH" min="10" max="45" step="1" value="20">
+   <label class="l">How solid the bar is: <span id="lwOV">86</span>% (lower lets more of the picture show through)</label><input type="range" id="lwO" min="0" max="100" step="2" value="86">
    <h2 style="margin:14px 0 6px;font-size:13px;color:var(--mut)">For your livestream</h2>
    <p class="kbd">In OBS (or similar), add a <b>Browser source</b> with this address. It is see-through and shows only the lower third, so it sits over your camera picture.</p>
    <div class="row"><input type="text" id="ltUrl" class="lyrform-in" style="flex:1;min-width:0" readonly><button class="btn sm" id="ltCopy">Copy</button></div>
@@ -5391,11 +5439,11 @@ function drawVersions(S){
   box.innerHTML=v.length?v.map(x=>`<div class="pi" style="cursor:default"><span class="grow"><b style="min-width:0;color:var(--ink)">${esc(x.abbr)}</b> <small>${esc(x.name)} \u00b7 ${x.verses.toLocaleString()} verses</small>${x.id===S.bible.active?' <small style="color:var(--ok)">\u25cf in use</small>':''}</span>${x.id!==S.bible.active?`<button class="btn sm" data-use="${esc(x.id)}">Use</button>`:''}<button class="btn sm" data-del="${esc(x.id)}">Remove</button></div>`).join(''):'<div class="empty" style="padding:10px">No Bible loaded yet.</div>';
   $$('#s-versions [data-use]').forEach(b=>b.onclick=()=>api('/api/bible/set',{active:b.dataset.use}));
   $$('#s-versions [data-del]').forEach(b=>b.onclick=()=>{if(confirm('Remove this Bible version from the app?'))api('/api/bible/remove',{id:b.dataset.del});});}
-$('#setbtn').onclick=()=>{const s=ST.settings;$('#s-theme').innerHTML=allThemes().map(t=>`<option value="${t.id}">${esc(t.name)}</option>`).join('');$('#s-theme').value=s.theme;$('#s-font').value=s.font;$('#s-align').value=s.align;$('#s-maxch').value=s.maxch;$('#s-vnums').checked=s.vnums;$('#s-showver').checked=s.show_version!==false;drawVersions(ST);setTab('gen');$('#setd').showModal();};
+$('#setbtn').onclick=()=>{const s=ST.settings;$('#s-theme').innerHTML=allThemes().map(t=>`<option value="${t.id}">${esc(t.name)}</option>`).join('');$('#s-theme').value=s.theme;$('#s-font').value=s.font;$('#s-align').value=s.align;$('#s-maxch').value=s.maxch;$('#s-ltmax').value=s.lt_maxch||200;$('#s-vnums').checked=s.vnums;$('#s-showver').checked=s.show_version!==false;drawVersions(ST);setTab('gen');$('#setd').showModal();};
 $('#s-close').onclick=()=>$('#setd').close();
-function setTab(t){$$('#setTabs button').forEach(b=>b.classList.toggle('on',b.dataset.s===t));$('#set-gen').classList.toggle('hide',t!=='gen');$('#set-str').classList.toggle('hide',t!=='str');$('#set-bib').classList.toggle('hide',t!=='bib');$('#set-thm').classList.toggle('hide',t!=='thm');$('#setd').style.maxWidth=t==='thm'?'1040px':'';if(t==='thm')thPick(ST.settings.theme);}
+function setTab(t){$$('#setTabs button').forEach(b=>b.classList.toggle('on',b.dataset.s===t));$('#set-gen').classList.toggle('hide',t!=='gen');$('#set-str').classList.toggle('hide',t!=='str');$('#set-bib').classList.toggle('hide',t!=='bib');$('#set-thm').classList.toggle('hide',t!=='thm');$('#setd').style.maxWidth=t==='thm'?'1040px':'';$('#setd').style.height=t==='thm'?'min(860px,94vh)':'';if(t==='thm')thPick(ST.settings.theme);}
 $$('#setTabs button').forEach(b=>b.onclick=()=>setTab(b.dataset.s));
-$('#s-save').onclick=async()=>{await api('/api/settings',{theme:$('#s-theme').value,font:$('#s-font').value,align:$('#s-align').value,maxch:+$('#s-maxch').value||520,vnums:$('#s-vnums').checked,show_version:$('#s-showver').checked});$('#setd').close();};
+$('#s-save').onclick=async()=>{await api('/api/settings',{theme:$('#s-theme').value,font:$('#s-font').value,align:$('#s-align').value,maxch:+$('#s-maxch').value||520,lt_maxch:+$('#s-ltmax').value||200,vnums:$('#s-vnums').checked,show_version:$('#s-showver').checked});$('#setd').close();};
 $('#remotebtn').onclick=()=>{drawLan();$('#remd').showModal();};$('#remclose').onclick=()=>$('#remd').close();
 $('#lanon').onclick=()=>api('/api/lan',{on:true});$('#lanoff').onclick=()=>api('/api/lan',{on:false});
 function drawLan(){if(!ST)return;const l=ST.lan;$('#lanurl').innerHTML=l.on?('<b>Open this on the phone:</b><br>'+esc(l.url)):'Currently off.';$('#lanon').disabled=l.on;$('#lanoff').disabled=!l.on;}
@@ -6191,9 +6239,14 @@ const UI_ICONS={
 })();
 const LTD={items:[],style:'bar',accent:'#6d5dfc',pos:'left',size:100,hold:8};let LTEDIT='',LTRK='';
 function ltCfg(){return Object.assign({},LTD,(ST&&ST.settings&&ST.settings.lt)||{});}
-function ltForm(){return {style:$('#ltStyle').value,accent:$('#ltAcc').value,pos:$('#ltPos').value,size:+$('#ltSize').value};}
+function ltForm(){return {style:$('#ltStyle').value,accent:$('#ltAcc').value,pos:$('#ltPos').value,vpos:$('#ltV').value,size:+$('#ltSize').value};}
 function ltPrev(){const b=$('#ltPrevBox');if(!b||!b.clientHeight)return;ltBuild($('#ltPrev'),$('#ltL1').value||'Pastor John Smith',$('#ltL2').value||'Senior Pastor',ltForm(),b.clientHeight/100);$('#ltPrev').classList.add('on');}
-function ltRender(){
+function lwSync(){
+  const s=(ST&&ST.settings)||{},ae=document.activeElement&&document.activeElement.id;if(!$('#lwH'))return;
+  $$('#lwPos button').forEach(b=>b.classList.toggle('on',b.dataset.v===(s.lw_pos||'bottom')));
+  if(ae!=='lwH')$('#lwH').value=s.lw_h||20;$('#lwHV').textContent=s.lw_h||20;if(ae!=='lwO')$('#lwO').value=s.lw_op==null?86:s.lw_op;$('#lwOV').textContent=s.lw_op==null?86:s.lw_op;
+}
+function ltRender(){lwSync();
   if(!$('#ltList'))return;const c=ltCfg(),lt=(ST&&ST.lt)||{};
   if(ST&&ST.dkey){const o=location.origin+'/output?obs=1&t='+ST.dkey;$('#ltUrl').value=location.origin+'/output?lt=only&t='+ST.dkey;$('#obsU1').value=o;$('#obsU2').value=o+'&clear=1';$('#obsU3').value=$('#ltUrl').value;}
   $('#mainTabs>[data-v="lt"]').classList.toggle('rec',!!lt.on);
@@ -6202,7 +6255,7 @@ function ltRender(){
   const rk=JSON.stringify([c,lt.on,lt.id]);if(rk===LTRK)return;LTRK=rk;
   $('#ltList').innerHTML=c.items.length?c.items.map(it=>{const on=lt.on&&lt.id===it.id;return '<div class="ltrow'+(on?' live':'')+'" data-id="'+it.id+'"><div class="ltx"><b>'+esc(it.l1||'(no name)')+'</b><span>'+esc(it.l2)+'</span></div><button class="btn sm '+(on?'':'live')+'" data-a="'+(on?'hide':'show')+'">'+(on?'Hide':'Show')+'</button><button class="btn sm" data-a="edit">Edit</button><button class="btn sm" data-a="del" title="Delete">&times;</button></div>';}).join(''):'<div class="empty">Type a name and title above, press <b>Save to the list</b>, and it will be here for next time.</div>';
   const ae=document.activeElement&&document.activeElement.id;
-  if(ae!=='ltStyle')$('#ltStyle').value=c.style;if(ae!=='ltAcc')$('#ltAcc').value=c.accent;if(ae!=='ltPos')$('#ltPos').value=c.pos;if(ae!=='ltSize'){$('#ltSize').value=c.size;}$('#ltSizeV').textContent=c.size;if(ae!=='ltHold')$('#ltHold').value=c.hold;
+  if(ae!=='ltStyle')$('#ltStyle').value=c.style;if(ae!=='ltAcc')$('#ltAcc').value=c.accent;if(ae!=='ltPos')$('#ltPos').value=c.pos;if(ae!=='ltV')$('#ltV').value=c.vpos||'bottom';if(ae!=='ltSize'){$('#ltSize').value=c.size;}$('#ltSizeV').textContent=c.size;if(ae!=='ltHold')$('#ltHold').value=c.hold;
   ltPrev();
 }
 let UPD_LATER=false,UPD_GONE=false;
@@ -6227,10 +6280,16 @@ $$('#layScr button').forEach(b=>b.onclick=()=>api('/api/layout',{lay_scr:b.datas
     else if(b.dataset.a==='edit'){LTEDIT=id;$('#ltL1').value=it.l1;$('#ltL2').value=it.l2;$('#ltSave').textContent='Update this one';$('#ltCancel').classList.remove('hide');ltPrev();$('#ltL1').focus();}
     else if(b.dataset.a==='del'&&confirm('Delete "'+it.l1+'" from the list?')){await api('/api/lt/delete',{id});if(LTEDIT===id)clear();}};
   const sv=()=>{clearTimeout(sv.t);sv.t=setTimeout(()=>api('/api/lt/style',Object.assign(ltForm(),{hold:+$('#ltHold').value||0})),150);};
-  ['ltStyle','ltAcc','ltPos','ltHold'].forEach(i=>$('#'+i).onchange=sv);$('#ltAcc').oninput=()=>{ltPrev();sv();};$('#ltSize').oninput=()=>{$('#ltSizeV').textContent=$('#ltSize').value;ltPrev();sv();};
-  ['ltStyle','ltPos'].forEach(i=>$('#'+i).addEventListener('change',ltPrev));
-  $$('.obscp').forEach(b=>b.onclick=async()=>{const i=$('#'+b.dataset.i);try{await navigator.clipboard.writeText(i.value);$('#obsMsg').textContent='Address copied.';}catch(e){i.select();$('#obsMsg').textContent='Press Ctrl+C to copy.';}});
-  $('#ltCopy').onclick=()=>{$('#ltUrl').select();try{document.execCommand('copy');msg('Copied.');}catch(e){}};
+  ['ltStyle','ltAcc','ltPos','ltV','ltHold'].forEach(i=>$('#'+i).onchange=sv);$('#ltAcc').oninput=()=>{ltPrev();sv();};$('#ltSize').oninput=()=>{$('#ltSizeV').textContent=$('#ltSize').value;ltPrev();sv();};
+  ['ltStyle','ltPos','ltV'].forEach(i=>$('#'+i).addEventListener('change',ltPrev));
+  $$('#lwPos button').forEach(b=>b.onclick=()=>api('/api/layout',{lw_pos:b.dataset.v}));
+  const lws=()=>{clearTimeout(lws.t);lws.t=setTimeout(()=>api('/api/layout',{lw_h:+$('#lwH').value,lw_op:+$('#lwO').value}),120);};
+  $('#lwH').oninput=()=>{$('#lwHV').textContent=$('#lwH').value;lws();};$('#lwO').oninput=()=>{$('#lwOV').textContent=$('#lwO').value;lws();};
+  const copyIt=async i=>{let ok=false;try{await navigator.clipboard.writeText(i.value);ok=true;}catch(e){}
+    if(!ok){i.focus();i.select();try{ok=document.execCommand('copy');}catch(e){}}
+    if(ok){try{i.setSelectionRange(0,0);}catch(e){}i.blur();}return ok;};
+  $$('.obscp').forEach(b=>b.onclick=async()=>{const ok=await copyIt($('#'+b.dataset.i));$('#obsMsg').textContent=ok?'Address copied.':'Could not copy. Click the address, press Ctrl+A, then Ctrl+C.';});
+  $('#ltCopy').onclick=async()=>msg(await copyIt($('#ltUrl'))?'Copied.':'Could not copy. Click the address, press Ctrl+A, then Ctrl+C.');
   document.querySelector('#mainTabs>[data-v="lt"]').addEventListener('click',()=>setTimeout(ltPrev,60));
 })();
 document.addEventListener('click',async e=>{const id=e.target&&e.target.id;if(id==='updDl'){const r=await api('/api/update',{action:'download'});UPD_GONE=true;$('#updBar').innerHTML='<span class="grow">Your browser is downloading the update. When it finishes, <b>close Sunday Control</b>, open the downloaded file and follow the steps. Your songs and settings are kept.</span><button class="btn sm" id="updOk">OK</button>';}
