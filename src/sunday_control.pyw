@@ -25,6 +25,7 @@ import zipfile
 from functools import lru_cache
 import io
 import json
+import math
 import os
 import re
 import secrets
@@ -43,7 +44,7 @@ import urllib.error
 import urllib.request
 from urllib.parse import parse_qs, quote, urlparse
 
-APP_VERSION = "1.3.2"
+APP_VERSION = "1.3.3"
 _DATA_ROOT = os.environ.get("APPDATA") or os.path.join(os.path.expanduser("~"), ".config")
 APP_DIR = os.path.join(_DATA_ROOT, "Sunday Control")
 _OLD_DIR = os.path.join(_DATA_ROOT, "CHOP Generator", "Sunday Control")      # where earlier versions kept their files
@@ -760,7 +761,7 @@ def media_cleanup():
 
 # ---- lower thirds: a name / title bar over the Output screen ------------------
 LT = {"on": False, "l1": "", "l2": "", "id": "", "n": 0}
-LT_DEF = {"items": [], "style": "bar", "accent": "#6d5dfc", "pos": "left", "vpos": "bottom", "size": 100, "hold": 8}
+LT_DEF = {"items": [], "style": "bar", "accent": "#6d5dfc", "pos": "left", "vpos": "bottom", "edge": 7, "size": 100, "hold": 8}
 
 
 def lt_cfg():
@@ -861,11 +862,112 @@ def api_lt_style(req):
             c["pos"] = req["pos"]
         if req.get("vpos") in ("top", "bottom"):
             c["vpos"] = req["vpos"]
+        if "edge" in req:
+            c["edge"] = max(0, min(25, int(req["edge"])))
         if "size" in req:
             c["size"] = max(60, min(160, int(req["size"])))
         if "hold" in req:
             c["hold"] = max(0, min(120, int(req["hold"])))
         _lt_store(c)
+        bump()
+    return {"ok": True}
+
+
+# ---- scrolling text (a ticker along the top or bottom of the Output screen) -----
+TK = {"on": False, "text": "", "id": "", "n": 0}
+TK_DEF = {"items": [], "pos": "bottom", "speed": 5, "size": 100, "color": "#ffffff", "bg": "#0b0e18", "op": 90}
+
+
+def tk_cfg():
+    c = dict(TK_DEF)
+    v = SETTINGS.get("tk")
+    if isinstance(v, dict):
+        c.update(v)
+    if not isinstance(c.get("items"), list):
+        c["items"] = []
+    return c
+
+
+def _tk_store(c):
+    SETTINGS["tk"] = c
+    _write(SETTINGS_PATH, SETTINGS)
+
+
+def api_tk_save(req):
+    text = " ".join(str(req.get("text") or "").split())[:400]
+    if not text:
+        raise ValueError("Type the scrolling text first.")
+    with LOCK:
+        c = tk_cfg()
+        iid = str(req.get("id") or "")
+        it = next((x for x in c["items"] if x.get("id") == iid), None) if iid else None
+        if it:
+            it["text"] = text
+        else:
+            if len(c["items"]) >= 40:
+                raise ValueError("That is plenty saved. Please delete one first.")
+            it = {"id": uuid.uuid4().hex[:8], "text": text}
+            c["items"].append(it)
+        _tk_store(c)
+        if TK["on"] and TK["id"] == it["id"]:
+            TK["text"] = text
+        bump()
+    return {"ok": True, "id": it["id"]}
+
+
+def api_tk_delete(req):
+    iid = str(req.get("id") or "")
+    with LOCK:
+        c = tk_cfg()
+        c["items"] = [x for x in c["items"] if x.get("id") != iid]
+        _tk_store(c)
+        if TK["id"] == iid and TK["on"]:
+            TK["on"] = False
+        bump()
+    return {"ok": True}
+
+
+def api_tk_show(req):
+    with LOCK:
+        c = tk_cfg()
+        iid = str(req.get("id") or "")
+        if iid:
+            it = next((x for x in c["items"] if x.get("id") == iid), None)
+            if not it:
+                raise ValueError("That one is not in the list any more.")
+            text = it["text"]
+        else:
+            text = " ".join(str(req.get("text") or "").split())[:400]
+            if not text:
+                raise ValueError("Type the scrolling text first.")
+        TK.update(on=True, text=text, id=iid, n=TK["n"] + 1)
+        bump()
+    return {"ok": True}
+
+
+def api_tk_hide(req):
+    with LOCK:
+        TK["on"] = False
+        TK["n"] += 1
+        bump()
+    return {"ok": True}
+
+
+def api_tk_style(req):
+    with LOCK:
+        c = tk_cfg()
+        if req.get("pos") in ("top", "bottom"):
+            c["pos"] = req["pos"]
+        if "speed" in req:
+            c["speed"] = max(1, min(10, int(req["speed"])))
+        if "size" in req:
+            c["size"] = max(60, min(160, int(req["size"])))
+        if "op" in req:
+            c["op"] = max(0, min(100, int(req["op"])))
+        for k in ("color", "bg"):
+            if re.fullmatch(r"#[0-9a-fA-F]{6}", str(req.get(k) or "")):
+                c[k] = req[k]
+        _tk_store(c)
         bump()
     return {"ok": True}
 
@@ -1465,7 +1567,7 @@ VER = [1]
 LAST_SEEN = [time.time()]
 
 DEFAULT_SETTINGS = {"theme": "dark", "font": "Segoe UI", "vnums": False, "maxch": 520, "align": "center", "view": "verse",
-                    "show_version": True, "themes": [], "media": [], "upd_check": True, "upd_skip": "", "lay_scr": "full", "lay_sly": "full", "lw_pos": "bottom", "lw_h": 20, "lw_op": 86, "lt_maxch": 200}
+                    "show_version": True, "themes": [], "media": [], "upd_check": True, "upd_skip": "", "lay_scr": "full", "lay_sly": "full", "hear_ref": "auto", "hear_txt": "ask", "lw_pos": "bottom", "lw_edge": 4, "lw_h": 20, "lw_op": 86, "lt_maxch": 200}
 SETTINGS = dict(DEFAULT_SETTINGS)
 LIVE = {"mode": "blank", "label": "", "qid": None, "page": 0, "pagecount": 0, "text": [], "scale": 1.0,
         "book": None, "chapter": None, "verse": None, "pstart": None, "pend": None, "plabel": "",
@@ -1906,6 +2008,8 @@ def api_layout(req):
             redo = redo or k == "lay_scr"                                  # only scripture needs redrawing; lyrics never touch it
     if req.get("lw_pos") in ("top", "bottom"):
         SETTINGS["lw_pos"] = req["lw_pos"]
+    if "lw_edge" in req:
+        SETTINGS["lw_edge"] = max(0, min(15, int(req["lw_edge"])))
     if "lw_h" in req:
         SETTINGS["lw_h"] = max(10, min(45, int(req["lw_h"])))
     if "lw_op" in req:
@@ -2293,7 +2397,7 @@ DISPLAY_KEY = _display_key()
 def snapshot(role):
     with LOCK:
         snap = {"v": VER[0], "now": time.time(), "live": dict(LIVE), "queue": list(QUEUE),
-                "camstat": dict(CAMSTAT), "qv": QV[0], "sv": SV[0], "timer": dict(TIMER), "runsheet": dict(RUNSHEET), "settings": dict(SETTINGS), "ffok": bool(ffmpeg_path()), "update": update_public(), "lt": dict(LT), "recent": list(RECENT), "pp": pp_public(), "events": list(EVENTS),
+                "camstat": dict(CAMSTAT), "qv": QV[0], "sv": SV[0], "timer": dict(TIMER), "runsheet": dict(RUNSHEET), "settings": dict(SETTINGS), "ffok": bool(ffmpeg_path()), "update": update_public(), "lt": dict(LT), "tk": dict(TK), "heard": [dict(x) for x in HEARD[:12]], "recent": list(RECENT), "pp": pp_public(), "events": list(EVENTS),
                 "bible": {"loaded": BIBLE.loaded, "name": BIBLE.abbr or BIBLE.name, "verses": BIBLE.count, "books": len(BIBLE.books),
                           "active": ACTIVE["id"], "compare": ACTIVE["compare"],
                           "versions": [{"id": x.id, "abbr": x.abbr, "name": x.name, "verses": x.count, "books": len(x.books)}
@@ -2715,14 +2819,21 @@ def _whisper_text(wav, prev="", model=None):
     return t
 
 
-def _add_seg(text, t):
+def _add_seg(text, t, live=False):
     if not text:
         return
+    prev = ""
     with LOCK:
+        prev = SERMON["segs"][-1]["text"] if SERMON["segs"] else ""
         SERMON["segs"].append({"i": len(SERMON["segs"]), "t": int(t), "text": text})
         SERMON["err"] = ""
         _sess_save()
         sbump()
+    if live:
+        try:
+            heard_scan(text, prev)
+        except Exception:                                                       # noqa: BLE001  listening must never stop the transcript
+            pass
     ai_maybe(False)
 
 
@@ -2738,7 +2849,7 @@ def _transcribe_pcm(pcm, t):
     p = os.path.join(SERM_TMP, "chunk-" + uuid.uuid4().hex[:8] + ".wav")
     _wav_bytes_text(pcm, p)
     try:
-        _add_seg(_whisper_text(p, _prev_tail()), t)
+        _add_seg(_whisper_text(p, _prev_tail()), t, True)
     finally:
         with contextlib.suppress(OSError):
             os.remove(p)
@@ -2801,6 +2912,363 @@ def sermon_worker():
                 sbump()
             if job[0] == "pcm" and SQ.empty() and not SERMON["mic"]:
                 ai_maybe(True)
+
+
+
+# ---- listening for scripture: spoken references open by themselves, quoted text asks first ----
+HEARD = []                       # recent things the app heard: [{id, kind, label, ref, text, heard, state, t}]
+HEARD_OPEN = []                  # passages put on screen from speech: (book, chapter, first verse or None, last verse or None, time)
+HEARD_SEEN = {}                  # key -> time, so the same reference is not handled twice in a row
+_ONES = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10, "eleven": 11,
+         "twelve": 12, "thirteen": 13, "fourteen": 14, "fifteen": 15, "sixteen": 16, "seventeen": 17, "eighteen": 18, "nineteen": 19}
+_TENS = {"twenty": 20, "thirty": 30, "forty": 40, "fifty": 50, "sixty": 60, "seventy": 70, "eighty": 80, "ninety": 90}
+_PREFIX = {"first": 1, "second": 2, "third": 3, "1st": 1, "2nd": 2, "3rd": 3}
+_SPOKEN_BOOKS = {}
+for _b, _r, _k in _BOOKS:
+    _SPOKEN_BOOKS[_b.lower()] = (_b, _r)
+for _k, _b in (("psalms", "Psalm"), ("song of songs", "Song of Solomon"), ("songs of solomon", "Song of Solomon"), ("song of solomon", "Song of Solomon"),
+               ("revelations", "Revelation"), ("the revelation", "Revelation"), ("revelation of john", "Revelation"), ("acts of the apostles", "Acts"),
+               ("proverb", "Proverbs"), ("lamentation", "Lamentations"), ("philippian", "Philippians"), ("ecclesiastes", "Ecclesiastes")):
+    _bb = next((x for x in _BOOKS if x[0] == _b), None)
+    if _bb:
+        _SPOKEN_BOOKS[_k] = (_bb[0], _bb[1])
+_AMBIG = {"Job", "Mark", "Acts", "Amos", "James", "John", "Luke", "Ruth", "Jude", "Numbers", "Judges", "Joel", "Titus", "Esther", "Daniel", "Matthew", "Kings", "Samuel", "Peter", "Timothy", "Hebrews", "Philemon"}
+_STRONG = {"turn", "turning", "open", "opened", "flip", "look", "looking", "go", "find", "read", "reading", "bible", "scripture", "passage", "text"}
+_WEAK = {"in", "from", "to", "book", "gospel", "letter", "epistle", "at"}
+
+
+def _read_small(tk, i):
+    """A number below 100 spoken in words, starting at tokens[i] -> (value, next index) or None."""
+    if i >= len(tk) or tk[i][0] != "w":
+        return None
+    w = tk[i][1]
+    if w in _TENS:
+        v, i = _TENS[w], i + 1
+        if i < len(tk) and tk[i][0] == "w" and tk[i][1] in _ONES and _ONES[tk[i][1]] < 10:
+            v, i = v + _ONES[tk[i][1]], i + 1
+        return v, i
+    if w in _ONES:
+        return _ONES[w], i + 1
+    return None
+
+
+def _speech_tokens(text):
+    raw = re.findall(r"\d+(?:st|nd|rd)?|[a-z]+(?:'[a-z]+)?|[:,\-\u2013\u2014]", text.lower())
+    seq = [("w", x) for x in raw]
+    tk, i = [], 0
+    while i < len(raw):
+        w = raw[i]
+        if re.fullmatch(r"\d+(?:st|nd|rd)", w):
+            tk.append(("o", int(re.match(r"\d+", w).group())))
+        elif w.isdigit():
+            tk.append(("n", int(w)))
+        elif w in (":", ",", "-", "\u2013", "\u2014"):
+            tk.append(("p", ":" if w in (":", ",") else "-"))
+        elif w in _TENS or w in _ONES:
+            if w in _ONES and _ONES[w] < 10 and i + 1 < len(raw) and raw[i + 1] == "hundred":
+                v, j = _ONES[w] * 100, i + 2
+                if j < len(raw) and raw[j] == "and":
+                    j += 1
+                r = _read_small(seq, j)
+                if r:
+                    v, j = v + r[0], r[1]
+                tk.append(("n", v))
+                i = j
+                continue
+            r = _read_small(seq, i)
+            tk.append(("n", r[0]))
+            i = r[1]
+            continue
+        else:
+            tk.append(("w", w))
+        i += 1
+    return tk
+
+
+def spoken_refs(text):
+    """Find Bible references a speaker calls out: 'John 3:16', 'John three sixteen', 'turn to Psalm 23', 'first Corinthians 13 verses 4 to 7'.
+    Returns [(book, ranges, strong)]: strong=True when the verse was given or the speaker clearly said to turn to it."""
+    tk = _speech_tokens(text)
+    out, n = [], len(tk)
+    i = 0
+    while i < n:
+        hit = None
+        for k in (4, 3, 2, 1):
+            if i + k <= n and all(t[0] == "w" for t in tk[i:i + k]):
+                nm = " ".join(t[1] for t in tk[i:i + k])
+                if nm in _SPOKEN_BOOKS:
+                    hit = (nm, k)
+                    break
+        if not hit:
+            i += 1
+            continue
+        nm, k = hit
+        base, rule = _SPOKEN_BOOKS[nm]
+        pre = None
+        if i > 0 and (tk[i - 1][0] in ("n", "o") and 1 <= tk[i - 1][1] <= 3 or (tk[i - 1][0] == "w" and tk[i - 1][1] in _PREFIX)):
+            pre = tk[i - 1][1] if tk[i - 1][0] != "w" else _PREFIX[tk[i - 1][1]]
+            if i > 1 and tk[i - 2][0] == "w" and tk[i - 2][1] in ("verse", "verses", "chapter"):
+                pre = None
+        if rule == 2 and not pre:
+            i += k
+            continue
+        book = _canon(base, str(pre) if (pre and rule) else None, rule) if rule else base
+        if not book:
+            i += k
+            continue
+        j = i + k
+        had_ch = False
+        if j < n and tk[j] == ("w", "chapter"):
+            had_ch, j = True, j + 1
+        if book in ONE_CHAPTER and j + 1 < n and tk[j] == ("w", "verse") and tk[j + 1][0] == "n":
+            j += 1
+        if j >= n or tk[j][0] != "n":
+            i += k
+            continue
+        ch = tk[j][1]
+        j += 1
+        verse = v2 = None
+        if book in ONE_CHAPTER:
+            verse, ch = ch, 1
+        if verse is not None:
+            pass
+        elif j < n and tk[j] == ("p", ":"):
+            if j + 1 < n and tk[j + 1][0] == "n":
+                verse, j = tk[j + 1][1], j + 2
+        elif j < n and tk[j][0] == "w" and tk[j][1] in ("verse", "verses", "versus"):
+            if j + 1 < n and tk[j + 1][0] == "n":
+                verse, j = tk[j + 1][1], j + 2
+        elif j < n and tk[j][0] == "n" and not had_ch:
+            verse, j = tk[j][1], j + 1                                   # "John three sixteen"
+        if verse is not None and j < n and ((tk[j][0] == "w" and tk[j][1] in ("to", "through", "thru")) or tk[j] == ("p", "-")):
+            if j + 1 < n and tk[j + 1][0] == "n" and tk[j + 1][1] >= verse:
+                v2, j = tk[j + 1][1], j + 2
+        if verse is not None:
+            ranges, strong = [(ch, verse, ch, v2 or verse)], True
+        else:
+            before = {t[1] for t in tk[max(0, i - 6):i] if t[0] == "w"}
+            strong = bool(before & _STRONG) or had_ch or book not in _AMBIG
+            if not (strong or before & _WEAK):
+                i = j
+                continue
+            ranges = [(ch, None, ch, None)]
+        out.append((book, ranges, strong))
+        i = j
+    return out
+
+
+# -- finding verses that are being read aloud or paraphrased
+_WSTOP = set(SEARCH_STOP) | set("""a an the and but for nor yet so of to in on at by with from into unto upon that this these those there their they them then than what when where which who whom whose
+will would shall should can could may might must do does did done have has had been being was were are not our your his her its you thou thee thy thine ye we us me my mine him she it said say saith""".split())
+_IDX = {}
+
+
+def _stem(w):
+    for suf in ("eth", "est", "ing", "ed", "es", "s", "th"):
+        if len(w) > len(suf) + 3 and w.endswith(suf):
+            w = w[:-len(suf)]
+            break
+    return w.rstrip("e")
+
+
+def _content(text):
+    return [_stem(w) for w in re.findall(r"[a-z']+", text.lower().replace("'s", "")) if len(w) > 2 and w not in _WSTOP]
+
+
+def _bible_idx(bb):
+    key = (bb.id, bb.count)
+    ix = _IDX.get(key)
+    if ix:
+        return ix
+    meta, vst, post = [], [], {}
+    for book in CANON:
+        for c, vs in (bb.books.get(book) or {}).items():
+            for v, t in vs.items():
+                st = set(_content(t))
+                if len(st) < 3:
+                    continue
+                n = len(meta)
+                meta.append((book, c, v))
+                vst.append(st)
+                for w in st:
+                    post.setdefault(w, []).append(n)
+    N = max(1, len(meta))
+    idf = {w: math.log(N / len(p)) for w, p in post.items()}
+    ix = {"meta": meta, "vst": vst, "post": post, "idf": idf}
+    for k in [k for k in _IDX if k[0] == bb.id]:
+        _IDX.pop(k, None)
+    _IDX[key] = ix
+    return ix
+
+
+def quoted_verses(text, bb):
+    """Verses that this speech reads out or closely paraphrases -> [(score, book, c, v)] best first."""
+    ix = _bible_idx(bb)
+    words = re.findall(r"[a-z']+", text.lower())
+    if len(words) < 8:
+        return []
+    wins = [words[a:a + 20] for a in range(0, max(1, len(words) - 12), 6)]
+    best = {}
+    for win in wins:
+        S = set(_content(" ".join(win)))
+        if len(S) < 4:
+            continue
+        idf = ix["idf"]
+        tot = sum(idf.get(w, 4.0) for w in S) or 1.0
+        cnt = {}
+        for w in S:
+            p = ix["post"].get(w)
+            if p and len(p) <= 900:
+                for n in p:
+                    cnt[n] = cnt.get(n, 0) + 1
+        for n, c in cnt.items():
+            if c < 4:
+                continue
+            vs = ix["vst"][n]
+            m = S & vs
+            if len(m) < (4 if len(vs) <= 6 else 5):
+                continue
+            mi = sum(idf[w] for w in m)
+            wc = mi / tot
+            vc = mi / (sum(idf[w] for w in vs) or 1.0)
+            if (wc >= 0.6 and vc >= 0.35) or (wc >= 0.5 and vc >= 0.55):
+                sc = wc * 0.5 + vc * 0.5
+                if sc > best.get(n, 0):
+                    best[n] = sc
+    res = sorted(((sc, ) + ix["meta"][n] for n, sc in best.items()), reverse=True)
+    return res[:3]
+
+
+def _heard_add(kind, label, ref, text, heard, state):
+    e = {"id": new_id(), "kind": kind, "label": label, "ref": ref, "text": text[:300], "heard": heard[:160], "state": state, "t": time.time()}
+    HEARD.insert(0, e)
+    del HEARD[30:]
+    return e
+
+
+def _heard_seen(key, secs):
+    now = time.time()
+    for k in [k for k, t in HEARD_SEEN.items() if now - t > 900]:
+        HEARD_SEEN.pop(k, None)
+    if key in HEARD_SEEN and now - HEARD_SEEN[key] < secs:
+        return True
+    HEARD_SEEN[key] = now
+    return False
+
+
+def _covers(lb, book, c, v):
+    """Does an opened reference like 'John 3:16-18' include this verse?"""
+    try:
+        for b, ranges, _ in parse_query(lb):
+            if b == book:
+                for c1, v1, c2, v2 in ranges:
+                    if c1 <= c <= c2 and (v1 is None or c > c1 or v >= v1) and (v2 is None or c < c2 or v <= v2):
+                        return True
+    except ValueError:
+        pass
+    return False
+
+
+def heard_scan(text, prev=""):
+    """Look at new words from the live microphone. Called after every transcribed piece; never raises."""
+    if not BIBLE.loaded or not text:
+        return
+    mode_ref, mode_txt = SETTINGS.get("hear_ref", "auto"), SETTINGS.get("hear_txt", "ask")
+    if mode_ref == "off" and mode_txt == "off":
+        return
+    ctx = " ".join(prev.split()[-10:] + [text]) if prev else text
+    snippet = " ".join(text.split()[:30])
+    handled = set()
+    opened = []
+    with LOCK:
+        if mode_ref != "off":
+            for book, ranges, strong in spoken_refs(ctx):
+                label = _ref_label(book, ranges)
+                try:
+                    get_bible(ACTIVE["id"]).verses(book, ranges)
+                except ValueError:
+                    continue
+                handled.add((book, ranges[0][0], ranges[0][1]))
+                if _heard_seen("r:" + label, 120):
+                    continue
+                if strong and mode_ref == "auto":
+                    opened.append((label, snippet))
+                else:
+                    _heard_add("ref", label, label, "", snippet, "ask")
+    for label, snip in opened:
+        try:
+            api_show({"q": label})
+            with LOCK:
+                HEARD_OPEN.append((label, time.time()))
+                del HEARD_OPEN[:-10]
+                _heard_add("ref", label, label, "", snip, "opened")
+        except ValueError:
+            pass
+    if mode_txt != "off":
+        for bid, bb in list(BIBLES.items()):
+            found = quoted_verses(ctx, bb)
+            if not found:
+                continue
+            sc, book, c, v = found[0]
+            if (book, c, v) in handled or any(h[0] == book and h[1] == c and h[2] in (None, v) for h in handled):
+                break
+            label = vref(book, c, v)
+            if any(time.time() - t0 < 300 and (lb == label or lb == f"{book} {c}" or _covers(lb, book, c, v)) for lb, t0 in HEARD_OPEN):
+                break                                                        # it was just opened by name: no need to ask again
+            with LOCK:
+                if _heard_seen("t:" + label, 300):
+                    break
+                vtxt = (bb.books.get(book, {}).get(c, {}) or {}).get(v, "")
+                _heard_add("text", label, label, vtxt, snippet, "ask")
+            break
+    with LOCK:
+        bump()
+
+
+def api_heard_act(req):
+    i, act = str(req.get("id") or ""), req.get("act")
+    e = next((x for x in HEARD if str(x["id"]) == i), None)
+    if not e:
+        raise ValueError("That is no longer in the list.")
+    if act == "show":
+        api_show({"q": e["ref"]})
+        e["state"] = "shown"
+    elif act == "queue":
+        api_queue_add({"q": e["ref"]})
+        e["state"] = "queued"
+    else:
+        e["state"] = "ignored"
+        HEARD_SEEN["r:" + e["ref"]] = time.time() + 480
+        HEARD_SEEN["t:" + e["ref"]] = time.time() + 300
+    bump()
+    return {"ok": True}
+
+
+def api_heard_set(req):
+    if req.get("hear_ref") in ("auto", "ask", "off"):
+        SETTINGS["hear_ref"] = req["hear_ref"]
+    if req.get("hear_txt") in ("ask", "off"):
+        SETTINGS["hear_txt"] = req["hear_txt"]
+    _write(SETTINGS_PATH, SETTINGS)
+    bump()
+    return {"ok": True}
+
+
+def api_heard_try(req):
+    """Type what a preacher might say, to see what the app would do (no microphone needed)."""
+    need_bible()
+    t = str(req.get("text") or "")[:1500]
+    if not t.strip():
+        raise ValueError("Type a sentence first.")
+    heard_scan(t, "")
+    return {"ok": True}
+
+
+def api_heard_clear(req):
+    HEARD.clear()
+    HEARD_SEEN.clear()
+    bump()
+    return {"ok": True}
 
 
 # ---- Claude (optional): flags quotable lines and keeps running notes --------
@@ -3857,7 +4325,7 @@ def api_pp(req):
 MASTER_POST = {"/api/lookup": api_lookup, "/api/show": api_show, "/api/queue/add": api_queue_add,
                "/api/queue/edit": api_queue_edit, "/api/step": api_step, "/api/display": api_display,
                "/api/scale": api_scale, "/api/settings": api_settings, "/api/goto": api_goto, "/api/pp": api_pp, "/api/search": api_search,
-               "/api/board": api_board, "/api/bgvideo": api_bgvideo, "/api/update": api_update, "/api/layout": api_layout, "/api/lt/save": api_lt_save, "/api/lt/delete": api_lt_delete, "/api/lt/show": api_lt_show, "/api/lt/hide": api_lt_hide, "/api/lt/style": api_lt_style, "/api/media/convert": api_media_convert, "/api/sermon/get": api_sermon_get, "/api/sermon/settings": api_sermon_settings, "/api/sermon/find": api_sermon_find, "/api/sermon/check": api_sermon_check, "/api/sermon/mic": api_sermon_mic, "/api/sermon/clear": api_sermon_clear, "/api/sermon/dismiss": api_sermon_dismiss, "/api/sermon/send": api_sermon_send, "/api/sermon/note": api_sermon_note, "/api/quote/add": api_quote_add, "/api/quote/list": api_quote_list, "/api/quote/edit": api_quote_edit, "/api/quote/show": api_quote_show, "/api/quote/ppclear": api_quote_ppclear, "/api/cam": api_cam, "/api/cam/report": api_cam_report, "/api/song/list": api_song_list, "/api/song/save": api_song_save, "/api/song/delete": api_song_delete, "/api/song/setlist": api_song_setlist, "/api/deck/list": api_deck_list, "/api/deck/save": api_deck_save, "/api/deck/delete": api_deck_delete, "/api/deck/show": api_deck_show, "/api/media/rename": api_media_rename, "/api/media/order": api_media_order, "/api/media/delete": api_media_delete, "/api/media/show": api_media_show, "/api/media/ctl": api_media_ctl, "/api/theme/save": api_theme_save, "/api/theme/delete": api_theme_delete, "/api/plan/clear": api_plan_clear, "/api/plan/preview": api_plan_preview, "/api/plan/apply": api_plan_apply, "/api/bible/set": api_bible_set, "/api/bible/remove": api_bible_remove, "/api/extract": api_extract, "/api/runsheet": api_runsheet,
+               "/api/board": api_board, "/api/bgvideo": api_bgvideo, "/api/update": api_update, "/api/layout": api_layout, "/api/lt/save": api_lt_save, "/api/lt/delete": api_lt_delete, "/api/lt/show": api_lt_show, "/api/lt/hide": api_lt_hide, "/api/lt/style": api_lt_style, "/api/heard/act": api_heard_act, "/api/heard/set": api_heard_set, "/api/heard/try": api_heard_try, "/api/heard/clear": api_heard_clear, "/api/tk/save": api_tk_save, "/api/tk/delete": api_tk_delete, "/api/tk/show": api_tk_show, "/api/tk/hide": api_tk_hide, "/api/tk/style": api_tk_style, "/api/media/convert": api_media_convert, "/api/sermon/get": api_sermon_get, "/api/sermon/settings": api_sermon_settings, "/api/sermon/find": api_sermon_find, "/api/sermon/check": api_sermon_check, "/api/sermon/mic": api_sermon_mic, "/api/sermon/clear": api_sermon_clear, "/api/sermon/dismiss": api_sermon_dismiss, "/api/sermon/send": api_sermon_send, "/api/sermon/note": api_sermon_note, "/api/quote/add": api_quote_add, "/api/quote/list": api_quote_list, "/api/quote/edit": api_quote_edit, "/api/quote/show": api_quote_show, "/api/quote/ppclear": api_quote_ppclear, "/api/cam": api_cam, "/api/cam/report": api_cam_report, "/api/song/list": api_song_list, "/api/song/save": api_song_save, "/api/song/delete": api_song_delete, "/api/song/setlist": api_song_setlist, "/api/deck/list": api_deck_list, "/api/deck/save": api_deck_save, "/api/deck/delete": api_deck_delete, "/api/deck/show": api_deck_show, "/api/media/rename": api_media_rename, "/api/media/order": api_media_order, "/api/media/delete": api_media_delete, "/api/media/show": api_media_show, "/api/media/ctl": api_media_ctl, "/api/theme/save": api_theme_save, "/api/theme/delete": api_theme_delete, "/api/plan/clear": api_plan_clear, "/api/plan/preview": api_plan_preview, "/api/plan/apply": api_plan_apply, "/api/bible/set": api_bible_set, "/api/bible/remove": api_bible_remove, "/api/extract": api_extract, "/api/runsheet": api_runsheet,
                "/api/timer": api_timer, "/api/lan": api_lan}
 REMOTE_POST = {"/api/pp", "/api/search", "/api/bible/set", "/api/lookup", "/api/show", "/api/queue/add", "/api/queue/edit", "/api/step", "/api/display",
                "/api/scale", "/api/timer"}
@@ -4521,8 +4989,8 @@ def main():
 # =============================================================================
 LT_CSS = r"""
 .ltroot{--u:10px;--lta:#6d5dfc;--lts:1;display:flex;box-sizing:border-box;pointer-events:none;font-family:"Segoe UI",system-ui,Arial,sans-serif;position:absolute;left:0;right:0;bottom:7%;padding:0 6%}
-#lt.ltroot{position:fixed;bottom:7vmin;padding:0 6vmin;z-index:8}
-#lt.ltroot.top{bottom:auto;top:7vmin}.ltprev .ltroot.top{bottom:auto;top:9%}
+#lt.ltroot{position:fixed;bottom:var(--lte,7vmin);padding:0 6vmin;z-index:8}
+#lt.ltroot.top{bottom:auto;top:var(--lte,7vmin)}.ltprev .ltroot.top{bottom:auto;top:var(--lte,9%)}
 .ltroot.l{justify-content:flex-start}.ltroot.c{justify-content:center;text-align:center}.ltroot.r{justify-content:flex-end;text-align:right}
 .ltroot.top .ltb{transform:translateY(calc(var(--u)*-4))}
 .ltb{max-width:82%;color:#fff;opacity:0;transform:translateY(calc(var(--u)*4));transition:transform .5s cubic-bezier(.2,.8,.2,1),opacity .4s;padding:calc(var(--u)*1.4*var(--lts)) calc(var(--u)*3*var(--lts))}
@@ -4539,7 +5007,7 @@ LT_CSS = r"""
 COMMON_JS = r"""
 function ltBuild(root,l1,l2,c,u){
   root.className='ltroot '+({left:'l',center:'c',right:'r'}[c.pos]||'l')+(c.vpos==='top'?' top':'')+(root.classList.contains('on')?' on':'');
-  root.style.setProperty('--lta',c.accent||'#6d5dfc');root.style.setProperty('--lts',(c.size||100)/100);root.style.setProperty('--u',u+'px');
+  root.style.setProperty('--lta',c.accent||'#6d5dfc');root.style.setProperty('--lte',((c.edge==null?7:c.edge)*u)+'px');root.style.setProperty('--lts',(c.size||100)/100);root.style.setProperty('--u',u+'px');
   root.innerHTML='<div class="ltb s-'+(c.style||'bar')+'"><div class="lt1">'+esc(l1)+'</div>'+(l2?'<div class="lt2">'+esc(l2)+'</div>':'')+'</div>';
 }
 const THEME_DEF={bgType:'color',bg:'#000000',bg2:'#1a1a40',angle:160,bgImage:'',dim:0.35,color:'#ffffff',font:'Segoe UI',weight:500,italic:false,caps:false,shadow:false,outline:0,outlineColor:'#000000',lineH:1.25,valign:'middle',align:'center',padX:6,padY:5,maxSize:16,refShow:true,refColor:'#ffffff',refSize:3.6,refPos:'br'};
@@ -4572,6 +5040,7 @@ function startPoll(cb){(async function loop(){for(;;){try{
  }catch(e){await new Promise(r=>setTimeout(r,1200));}}})();}
 const nowMs=()=>Date.now()+SK;
 const pad=n=>String(n).padStart(2,'0');
+const fmtDate=ms=>new Date(ms).toLocaleDateString(undefined,{weekday:'short',day:'numeric',month:'short'});
 const fmtClock=ms=>{const d=new Date(ms);return pad(d.getHours())+':'+pad(d.getMinutes())+':'+pad(d.getSeconds());};
 const fmtHM=ms=>{const d=new Date(ms);return pad(d.getHours())+':'+pad(d.getMinutes());};
 function fmtDur(sec){const neg=sec<0;sec=Math.abs(Math.round(sec));return (neg?'-':'')+Math.floor(sec/60)+':'+pad(sec%60);}
@@ -4608,25 +5077,43 @@ body.vbg #txt,body.vbg #ref{text-shadow:0 .25vmin 1.6vmin rgba(0,0,0,.8),0 0 .6v
 __LTCSS__
 body.lower{justify-content:flex-end;--lwb:rgba(8,10,18,calc(var(--lwo,86)/100))}
 body.lower #box{box-sizing:border-box;flex:0 0 calc(var(--lwh,20vh)*.76);min-height:0;margin:0 5vmin;padding:1.2vmin 3vmin!important;background:var(--lwb);border-left:1.1vmin solid var(--lta,#6d5dfc)}
-body.lower #ref{margin:0 5vmin 4vmin;padding:.2vmin 3vmin 1.2vmin!important;background:var(--lwb);border-left:1.1vmin solid var(--lta,#6d5dfc)}
-body.lower #ref:empty{padding:0!important;margin-top:0;background:none;border:0}body.lower #box:has(+ #ref:empty){margin-bottom:4vmin}
+body.lower #ref{margin:0 5vmin var(--lwe,4vmin);padding:.2vmin 3vmin 1.2vmin!important;background:var(--lwb);border-left:1.1vmin solid var(--lta,#6d5dfc)}
+body.lower #ref:empty{padding:0!important;margin-top:0;background:none;border:0}body.lower #box:has(+ #ref:empty){margin-bottom:var(--lwe,4vmin)}
 body.lower #txt,body.lower #ref{color:#fff!important;text-shadow:0 .2vmin 1.2vmin rgba(0,0,0,.65)}
-body.lower.lwtop{justify-content:flex-start}body.lower.lwtop #box{margin-top:4vmin}body.lower.lwtop #ref{margin-bottom:0}body.lower.lwtop #box:has(+ #ref:empty){margin-bottom:0}
+body.lower.lwtop{justify-content:flex-start}body.lower.lwtop #box{margin-top:var(--lwe,4vmin)}body.lower.lwtop #ref{margin-bottom:0}body.lower.lwtop #box:has(+ #ref:empty){margin-bottom:0}
 body.clear{background:transparent!important}body.clear #bgv,body.clear #dim{display:none!important}body.clear #txt,body.clear #ref{text-shadow:0 .25vmin 1.6vmin rgba(0,0,0,.85),0 0 .6vmin rgba(0,0,0,.7)}
+#tk{position:fixed;left:0;right:0;height:var(--tkh,7vmin);overflow:hidden;z-index:7;display:none;align-items:center;background:var(--tkb,#0b0e18);color:var(--tkc,#fff);font-weight:600;white-space:nowrap}
+#tk.on{display:flex}#tk.b{bottom:0}#tk.t{top:0}#tk span{display:inline-block;will-change:transform;font-size:calc(var(--tkh,7vmin)*.5);line-height:1}
+body.tkb,body.tkt{box-sizing:border-box}body.tkb{padding-bottom:var(--tkh)}body.tkt{padding-top:var(--tkh)}
+body.tkb #lt.ltroot:not(.top){bottom:calc(var(--lte,7vmin) + var(--tkh))}body.tkt #lt.ltroot.top{top:calc(var(--lte,7vmin) + var(--tkh))}
 body.ltonly{background:transparent!important}body.ltonly #box,body.ltonly #ref,body.ltonly #bgv,body.ltonly #dim,body.ltonly #med,body.ltonly #cam,body.ltonly #hint{display:none!important}
 #hint{position:fixed;z-index:9;left:50%;bottom:4vh;transform:translateX(-50%);background:rgba(0,0,0,.7);color:#fff;padding:8px 16px;border-radius:8px;font:16px system-ui;transition:opacity .6s}
 </style></head><body>
-<video id="bgv" muted loop autoplay playsinline></video><div id="dim"></div><div id="box"><div id="txt"></div></div><div id="ref"></div><div id="med"></div><video id="cam" playsinline autoplay muted></video><div id="lt" class="ltroot"></div><div id="hint">Double-click for full screen</div>
+<video id="bgv" muted loop autoplay playsinline></video><div id="dim"></div><div id="box"><div id="txt"></div></div><div id="ref"></div><div id="med"></div><video id="cam" playsinline autoplay muted></video><div id="lt" class="ltroot"></div><div id="tk"><span></span></div><div id="hint">Double-click for full screen</div>
 <script>
 __COMMON__
 const box=$('#box'),txt=$('#txt'),ref=$('#ref');let key='',TH=null,MEDKEY='',MEDEL=null;
 const preview=location.search.includes('preview=1'),LTONLY=location.search.includes('lt=only'),OBS=location.search.includes('obs=1'),CLEAR=location.search.includes('clear=1');
 if(LTONLY)document.body.classList.add('ltonly');
-var LTK='',LTN=-1;
+var LTK='',LTN=-1,TKK='',TKA=null;
+function tkOf(S){const t=S.tk||{},c=Object.assign({pos:'bottom',speed:5,size:100,color:'#ffffff',bg:'#0b0e18',op:90},(S.settings||{}).tk||{});return {on:!!(t.on&&t.text),c:c,t:t,h:6.8*c.size/100};}
+function tkSync(S){
+  const el=$('#tk');if(!el)return;const o=tkOf(S);
+  if(!o.on){el.classList.remove('on');if(TKA){try{TKA.cancel();}catch(e){}TKA=null;}TKK='';return;}
+  const u=Math.min(innerWidth,innerHeight)/100,c=o.c,k=JSON.stringify([o.t.n,o.t.text,c,Math.round(u),innerWidth]);
+  el.className='on '+(c.pos==='top'?'t':'b');
+  const bg=c.bg||'#0b0e18',r=parseInt(bg.slice(1,3),16),g=parseInt(bg.slice(3,5),16),b=parseInt(bg.slice(5,7),16);
+  el.style.setProperty('--tkh',(o.h*u)+'px');el.style.setProperty('--tkb','rgba('+r+','+g+','+b+','+(c.op/100)+')');el.style.setProperty('--tkc',c.color||'#fff');
+  if(k===TKK)return;TKK=k;
+  const sp=el.firstElementChild;sp.textContent=o.t.text;void sp.offsetWidth;
+  const W=innerWidth,tw=sp.offsetWidth,gap=W*0.25,pps=(c.speed*3+2)*u,dur=(W+tw+gap)/pps*1000;
+  if(TKA){try{TKA.cancel();}catch(e){}}
+  TKA=sp.animate([{transform:'translateX('+W+'px)'},{transform:'translateX('+(-tw-gap)+'px)'}],{duration:dur,iterations:Infinity,easing:'linear'});
+}
 function ltSync(S){
-  const el=$('#lt');if(!el)return;const lt=S.lt||{},c=Object.assign({style:'bar',accent:'#6d5dfc',pos:'left',vpos:'bottom',size:100},(S.settings||{}).lt||{});
+  const el=$('#lt');if(!el)return;const lt=S.lt||{},c=Object.assign({style:'bar',accent:'#6d5dfc',pos:'left',vpos:'bottom',size:100,edge:7},(S.settings||{}).lt||{});
   if(!lt.on){el.classList.remove('on');return;}
-  const u=Math.min(innerWidth,innerHeight)/100,k=JSON.stringify([lt.n,lt.l1,lt.l2,c.style,c.accent,c.pos,c.vpos,c.size,Math.round(u)]);
+  const u=Math.min(innerWidth,innerHeight)/100,k=JSON.stringify([lt.n,lt.l1,lt.l2,c.style,c.accent,c.pos,c.vpos,c.edge,c.size,Math.round(u)]);
   if(k!==LTK){const fresh=lt.n!==LTN||!el.classList.contains('on');LTK=k;LTN=lt.n;
     if(fresh)el.classList.remove('on');ltBuild(el,lt.l1,lt.l2,c,u);void el.offsetWidth;requestAnimationFrame(()=>el.classList.add('on'));}
   else el.classList.add('on');
@@ -4676,11 +5163,11 @@ function bgSet(m,dim){const v=$('#bgv');if(!v)return;
   if(k!==BGKEY){BGKEY=k;v.onerror=()=>{const h=$('#hint');if(h){h.textContent='The background video cannot play here. Convert it in the Media tab.';h.style.opacity=1;setTimeout(()=>h.style.opacity=0,8000);}};v.src='/media/'+m.id+'?t='+T;}
   document.body.classList.add('vbg');v.style.display='block';v.muted=true;v.play().catch(()=>{});$('#dim').style.background='rgba(0,0,0,'+dim+')';}
 function render(S){
-  const L=S.live,s=S.settings;ltSync(S);if(LTONLY)return;
+  const L=S.live,s=S.settings;ltSync(S);tkSync(S);if(LTONLY)return;
   const sk=Object.assign({},s,{media:(s.media||[]).map(m=>[m.id,m.kind,m.ext,m.size])});
-  const k=JSON.stringify([L,sk,innerWidth,innerHeight]);if(k===key)return;key=k;camSync(L.cam);
+  const TKO=tkOf(S),tkcls=TKO.on?(TKO.c.pos==='top'?' tkt':' tkb'):'';const k=JSON.stringify([L,sk,innerWidth,innerHeight,tkcls,TKO.h]);if(k===key)return;key=k;camSync(L.cam);
   LOWERNOW=(L.mode==='scripture'&&s.lay_scr==='lower')||(L.mode==='slide'&&!!L.slide&&!L.slide.media&&String(L.slide.deck||'').startsWith('song:')&&s.lay_sly==='lower');
-  document.body.className=(L.mode==='black'?'black':'')+(CLEAR?' clear':'')+(LOWERNOW?' lower':'')+(LOWERNOW&&s.lw_pos==='top'?' lwtop':'');document.body.style.setProperty('--lta',(s.lt&&s.lt.accent)||'#6d5dfc');document.body.style.setProperty('--lwh',(s.lw_h||20)+'vh');document.body.style.setProperty('--lwo',s.lw_op==null?86:s.lw_op);
+  document.body.className=(L.mode==='black'?'black':'')+(CLEAR?' clear':'')+(LOWERNOW?' lower':'')+(LOWERNOW&&s.lw_pos==='top'?' lwtop':'')+tkcls;document.body.style.setProperty('--tkh',(TKO.h)+'vmin');document.body.style.setProperty('--lta',(s.lt&&s.lt.accent)||'#6d5dfc');document.body.style.setProperty('--lwe',(s.lw_edge==null?4:s.lw_edge)+'vmin');document.body.style.setProperty('--lwh',(s.lw_h||20)+'vh');document.body.style.setProperty('--lwo',s.lw_op==null?86:s.lw_op);
   TH=themeOf(s);applyTheme(TH,{root:document.body,dim:$('#dim'),box,txt,ref},'vmin',id=>'/media/'+id+'?t='+T);
   {const BV=s.bgvideo||{},byId=id=>(s.media||[]).find(m=>m.id===id&&m.kind==='video');let vm=null,dm=TH.dim!=null?TH.dim:0.35;
    if(L.mode==='slide'&&L.slide&&!L.slide.media){const sl0=L.slide;
@@ -4973,8 +5460,10 @@ mark{background:rgba(245,192,74,.35);color:inherit;border-radius:3px;padding:0 1
 dialog{border:1px solid var(--line);border-radius:16px;background:var(--panel);color:var(--ink);max-width:720px;width:92vw;padding:18px;box-shadow:var(--shadow)}
 __LTCSS__
 .ltrow{display:flex;align-items:center;gap:8px;padding:9px 10px;border:1px solid var(--line);border-radius:11px;background:var(--panel2);margin-bottom:7px}.ltrow .ltx{flex:1;min-width:0}.ltrow .ltx b{display:block;font-size:14px}.ltrow .ltx span{display:block;font-size:12.5px;color:var(--mut);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.ltrow.live{border-color:#ef5350;box-shadow:0 0 0 1px #ef5350 inset}
-.ltprev{position:relative;aspect-ratio:16/9;border-radius:12px;overflow:hidden;background:linear-gradient(135deg,#27324f,#101522 60%,#2b1d3d);border:1px solid var(--line)}.ltprev .ltroot{bottom:9%}
+.ltprev{position:relative;aspect-ratio:16/9;border-radius:12px;overflow:hidden;background:linear-gradient(135deg,#27324f,#101522 60%,#2b1d3d);border:1px solid var(--line)}.ltprev .ltroot{bottom:var(--lte,9%)}
 .cols2.ltw{grid-template-columns:minmax(340px,1fr) minmax(360px,1fr)}.ltstat{display:flex;align-items:center;gap:10px;padding:10px 12px;border-radius:11px;background:var(--panel2);border:1px solid var(--line);margin-bottom:10px}.ltstat.on{border-color:#ef5350}
+.hearbar{padding:8px 18px;background:linear-gradient(90deg,#173a2e,#1f5a46);color:#fff;font-size:13.5px;display:grid;gap:6px}.hearbar .hr{display:flex;align-items:center;gap:9px;flex-wrap:wrap}.hearbar .hr .grow{flex:1;min-width:220px}.hearbar .btn{border-color:rgba(255,255,255,.35)}.hearbar q{opacity:.8;font-style:italic}
+.hrow{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:8px 10px;border:1px solid var(--line);border-radius:10px;background:var(--panel2);margin-bottom:6px}.hrow .grow{flex:1 1 100%;min-width:0;font-size:13px}.hrow q{font-style:italic}.hrow small{display:block;color:var(--mut)}
 .updbar{display:flex;align-items:center;gap:9px;flex-wrap:wrap;padding:9px 18px;background:linear-gradient(90deg,#1c3d73,#2a56a3);color:#fff;font-size:13.5px}.updbar .grow{flex:1;min-width:220px}.updbar .btn{border-color:rgba(255,255,255,.35)}.updbar a.sk{color:#cfe0ff;cursor:pointer;font-size:12.5px;text-decoration:underline}
 dialog::backdrop{background:rgba(0,0,0,.6)}dialog h2{margin:0 0 8px;font-size:17px}
 dialog input[type=text],dialog textarea,dialog select{width:100%;padding:9px 11px;border:1px solid var(--line);border-radius:9px;background:var(--panel2);color:var(--ink);font:inherit}
@@ -5076,7 +5565,7 @@ dialog::backdrop{background:rgba(6,7,9,.66);backdrop-filter:blur(2px)}
  <div class="chips"><span class="chip warn" id="chipOut"><i></i><span>Output screen not open</span></span>
   <span class="chip" id="chipBible"><i></i><span>No Bible loaded</span></span><span class="chip warn" id="chipPP" style="cursor:pointer" title="ProPresenter connection"><i></i><span>ProPresenter: not set up</span></span><span class="chip t" id="chipClock"></span><span class="chip t hide" id="chipTimer"></span><span class="chip hide" id="chipAir" style="background:rgba(255,59,78,.18);border-color:var(--live);color:var(--ink)"><i style="background:var(--live)"></i><span>ON AIR</span></span><span class="chip warn hide" id="chipReh"><i></i><span>REHEARSAL &mdash; nothing is sent</span></span></div>
 </header>
-<div class="updbar hide" id="updBar"></div></div>
+<div class="updbar hide" id="updBar"></div><div class="hearbar hide" id="hearBar"></div></div>
 <nav class="maintabs" id="mainTabs"><button data-v="scr" class="on">&#128214; Scripture</button><button data-v="tim">&#9201; Timer</button><button data-v="pp">&#127899; ProPresenter</button><button data-v="sld">&#127902; Slides</button><button data-v="lyr">&#127925; Lyrics</button><button data-v="cam">&#127909; Camera</button><button data-v="sm">&#127908; Sermon</button><button data-v="qt">&#128172; Quotes</button><button data-v="lt">&#127991; Lower thirds</button><button data-v="med">&#128444; Media</button><div class="acts"><button class="btn" id="openout" title="Open the Output screen for the projector">&#9635; Output</button><button class="btn" id="openstage" title="Timer screen">&#9201; Timer screen</button>
   <button class="btn" id="remotebtn" title="Phone remote">&#128241; Phone</button><button class="btn" id="planbtn" title="Plan a service from your Word files">&#128203; Plan</button><button class="btn" id="layReset" title="Put the Scripture panels back to their normal sizes">&#8634;</button><button class="btn" id="setbtn" title="Settings">&#9881; Settings</button><button class="btn" id="themeBtn" title="Dark / light">&#9788;</button><button class="btn" id="quit" title="Quit Sunday Control">Quit</button></div></nav>
 <div class="shell"><div class="views">
@@ -5181,7 +5670,7 @@ dialog::backdrop{background:rgba(6,7,9,.66);backdrop-filter:blur(2px)}
  <p class="kbd" style="margin:6px 0">Design how scripture looks on the Output screen. Pick a theme on the left, change it on the right and watch the preview. (When scripture goes to ProPresenter, ProPresenter&rsquo;s own message design is used instead.)</p>
  <div style="display:grid;grid-template-columns:230px 1fr;gap:14px"><div><div class="plist" id="thList" style="max-height:52vh;overflow:auto"></div><div class="row" style="margin-top:8px"><button class="btn sm" id="thNew">+ New theme</button></div></div>
   <div><div class="thprev" id="thPrev"><div id="thDim"></div><div id="thBox"><div id="thTxt" style="width:100%">For God so loved the world, that He gave His only begotten Son, that whoever believes in Him should not perish but have everlasting life.</div></div><div id="thRef">John 3:16</div></div>
-   <div class="row" style="margin-top:10px"><button class="btn pri" id="thUse">Use this theme</button><button class="btn sm" id="thCopy">Make a copy to edit</button><button class="btn sm" id="thDel">Delete</button><span id="thMsg" class="kbd"></span></div>
+   <div class="row" style="margin-top:10px"><button class="btn pri" id="thUse" title="Put this theme on the Output screen">Use this theme</button><button class="btn sm" id="thCopy">Make a copy to edit</button><button class="btn sm" id="thDel">Delete</button><span id="thMsg" class="kbd"></span></div>
    <div class="thform" id="thForm"></div></div></div></div>
  <div class="row" style="margin-top:14px;justify-content:flex-end"><button class="btn pri" id="s-save">Save</button><button class="btn" id="s-close">Close</button></div></dialog>
 
@@ -5255,6 +5744,12 @@ dialog::backdrop{background:rgba(6,7,9,.66);backdrop-filter:blur(2px)}
    <div class="two"><div><label class="l">Name (first line)</label><input type="text" id="ltL1" class="lyrform-in" style="width:100%" placeholder="e.g. Pastor John Smith"></div><div><label class="l">Title (second line, optional)</label><input type="text" id="ltL2" class="lyrform-in" style="width:100%" placeholder="e.g. Senior Pastor"></div></div>
    <div class="row" style="margin-top:8px"><button class="btn live sm" id="ltNow">Show now</button><button class="btn sm" id="ltSave">Save to the list</button><button class="btn sm hide" id="ltCancel">Cancel edit</button><span id="ltMsg" class="kbd"></span></div>
    <h2 style="margin:16px 0 6px;font-size:13px;color:var(--mut)">Your list</h2><div id="ltList"></div>
+   <h2 style="margin:22px 0 6px;font-size:15px">Scrolling text</h2>
+   <p class="kbd" style="margin:0 0 8px">A line of text that scrolls across the top or bottom of the Output screen, for announcements, welcome messages or giving details.</p>
+   <div class="ltstat" id="tkStat"><span id="tkStatT" style="flex:1">Nothing scrolling.</span><button class="btn sm pri hide" id="tkHide">Hide</button></div>
+   <textarea id="tkText" class="lyrform-in" rows="2" style="width:100%;resize:vertical" maxlength="400" placeholder="e.g. Welcome to church! Please switch off your phones. Tea and coffee after the service."></textarea>
+   <div class="row" style="margin-top:8px"><button class="btn live sm" id="tkNow">Show now</button><button class="btn sm" id="tkSave">Save to the list</button><button class="btn sm hide" id="tkCancel">Cancel edit</button><span id="tkMsg" class="kbd"></span></div>
+   <div id="tkList" style="margin-top:10px"></div>
  </div></section></div>
  <div class="col"><section class="panel grow"><div class="ph"><h2>How it looks</h2></div><div class="pb">
    <div class="ltprev" id="ltPrevBox"><div id="ltPrev" class="ltroot on"></div></div>
@@ -5262,14 +5757,23 @@ dialog::backdrop{background:rgba(6,7,9,.66);backdrop-filter:blur(2px)}
    <div><label class="l">Colour</label><input type="color" id="ltAcc" style="width:100%;height:36px;border-radius:9px;border:1px solid var(--line);background:var(--panel2)"></div></div>
    <div class="two"><div><label class="l">Side</label><select id="ltPos" class="sel"><option value="left">Left</option><option value="center">Centre</option><option value="right">Right</option></select></div>
    <div><label class="l">Top or bottom</label><select id="ltV" class="sel"><option value="bottom">Bottom of the screen</option><option value="top">Top of the screen</option></select></div></div>
+   <label class="l">Distance from the edge: <span id="ltEdgeV">7</span></label><input type="range" id="ltEdge" min="0" max="25" step="1" value="7">
    <label class="l">Hide by itself after (seconds, 0 = stay until I hide it)</label><input type="number" id="ltHold" min="0" max="120" class="lyrform-in" style="width:140px">
    <label class="l">Size: <span id="ltSizeV">100</span>%</label><input type="range" id="ltSize" min="60" max="160" step="5" value="100">
    <p class="kbd" style="margin-top:12px">It slides in over whatever is on the Output screen: scripture, lyrics, slides, a video or a blank screen.</p>
    <h2 style="margin:16px 0 6px;font-size:13px;color:var(--mut)">Scripture and lyrics as a lower third</h2>
    <p class="kbd">Used when <i>Scripture shows as</i> or <i>Lyrics show as</i> is set to Lower third. The live panel on the right shows the result.</p>
    <div class="row" style="margin-top:6px;align-items:center"><span class="kbd" style="flex:0 0 96px">Position</span><div class="seg" id="lwPos"><button data-v="bottom">Bottom</button><button data-v="top">Top</button></div></div>
+   <label class="l">Distance from the edge: <span id="lwEV">4</span></label><input type="range" id="lwE" min="0" max="15" step="1" value="4">
    <label class="l">Height of the bar: <span id="lwHV">20</span>% of the screen</label><input type="range" id="lwH" min="10" max="45" step="1" value="20">
    <label class="l">How solid the bar is: <span id="lwOV">86</span>% (lower lets more of the picture show through)</label><input type="range" id="lwO" min="0" max="100" step="2" value="86">
+   <h2 style="margin:16px 0 6px;font-size:13px;color:var(--mut)">Scrolling text look</h2>
+   <div class="row" style="margin-top:6px;align-items:center"><span class="kbd" style="flex:0 0 96px">Position</span><div class="seg" id="tkPos"><button data-v="bottom">Bottom</button><button data-v="top">Top</button></div></div>
+   <label class="l">Speed: <span id="tkSpV">5</span> (1 slow, 10 fast)</label><input type="range" id="tkSp" min="1" max="10" step="1" value="5">
+   <label class="l">Size: <span id="tkSzV">100</span>%</label><input type="range" id="tkSz" min="60" max="160" step="5" value="100">
+   <div class="two"><div><label class="l">Text colour</label><input type="color" id="tkCol" style="width:100%;height:36px;border-radius:9px;border:1px solid var(--line);background:var(--panel2)"></div>
+   <div><label class="l">Bar colour</label><input type="color" id="tkBg" style="width:100%;height:36px;border-radius:9px;border:1px solid var(--line);background:var(--panel2)"></div></div>
+   <label class="l">How solid the bar is: <span id="tkOpV">90</span>%</label><input type="range" id="tkOp" min="0" max="100" step="2" value="90">
    <h2 style="margin:14px 0 6px;font-size:13px;color:var(--mut)">For your livestream</h2>
    <p class="kbd">In OBS (or similar), add a <b>Browser source</b> with this address. It is see-through and shows only the lower third, so it sits over your camera picture.</p>
    <div class="row"><input type="text" id="ltUrl" class="lyrform-in" style="flex:1;min-width:0" readonly><button class="btn sm" id="ltCopy">Copy</button></div>
@@ -5283,6 +5787,13 @@ dialog::backdrop{background:rgba(6,7,9,.66);backdrop-filter:blur(2px)}
    <label class="l">Or transcribe a recording</label>
    <div class="row"><button class="btn sm" id="smFileBtn">Choose a recording&hellip;</button><input type="file" id="smFile" accept="audio/*,video/*,.mp3,.m4a,.wav,.mp4,.mov,.aac,.ogg,.flac,.webm" class="hide"><span id="smFileMsg" class="kbd"></span></div>
    <div class="prog hide" id="smProgW"><i id="smProg"></i></div>
+   <h2 style="margin:16px 0 6px;font-size:14px">Scripture the preacher calls</h2>
+   <p class="kbd" style="margin:0 0 8px">While you are listening, a reference spoken out loud (like &ldquo;John 3:16&rdquo;) can open by itself. If the preacher reads or retells a verse without naming it, the app suggests it and waits for you.</p>
+   <div class="two"><div><label class="l">A reference spoken out loud</label><select id="hrRef" class="sel"><option value="auto">Open it on screen straight away</option><option value="ask">Ask me first</option><option value="off">Do nothing</option></select></div>
+   <div><label class="l">Verse read or retold, no reference</label><select id="hrTxt" class="sel"><option value="ask">Ask me first</option><option value="off">Do nothing</option></select></div></div>
+   <div class="row" style="margin-top:8px"><input type="text" id="hrTry" class="lyrform-in" style="flex:1;min-width:0" placeholder="Try it: type what a preacher might say"><button class="btn sm" id="hrGo">Try</button></div>
+   <p id="hrMsg" class="kbd" style="margin:4px 0 8px"></p>
+   <div id="hrList"></div>
    <div class="row" style="margin-top:14px"><button class="btn sm" id="smClear">Clear everything (clean slate)</button></div>
    <p id="smErr" class="msg" style="margin-top:10px"></p>
    <details id="smSetup" style="margin-top:14px"><summary style="cursor:pointer;font-weight:700">Setup</summary>
@@ -5439,11 +5950,12 @@ function drawVersions(S){
   box.innerHTML=v.length?v.map(x=>`<div class="pi" style="cursor:default"><span class="grow"><b style="min-width:0;color:var(--ink)">${esc(x.abbr)}</b> <small>${esc(x.name)} \u00b7 ${x.verses.toLocaleString()} verses</small>${x.id===S.bible.active?' <small style="color:var(--ok)">\u25cf in use</small>':''}</span>${x.id!==S.bible.active?`<button class="btn sm" data-use="${esc(x.id)}">Use</button>`:''}<button class="btn sm" data-del="${esc(x.id)}">Remove</button></div>`).join(''):'<div class="empty" style="padding:10px">No Bible loaded yet.</div>';
   $$('#s-versions [data-use]').forEach(b=>b.onclick=()=>api('/api/bible/set',{active:b.dataset.use}));
   $$('#s-versions [data-del]').forEach(b=>b.onclick=()=>{if(confirm('Remove this Bible version from the app?'))api('/api/bible/remove',{id:b.dataset.del});});}
-$('#setbtn').onclick=()=>{const s=ST.settings;$('#s-theme').innerHTML=allThemes().map(t=>`<option value="${t.id}">${esc(t.name)}</option>`).join('');$('#s-theme').value=s.theme;$('#s-font').value=s.font;$('#s-align').value=s.align;$('#s-maxch').value=s.maxch;$('#s-ltmax').value=s.lt_maxch||200;$('#s-vnums').checked=s.vnums;$('#s-showver').checked=s.show_version!==false;drawVersions(ST);setTab('gen');$('#setd').showModal();};
+$('#setbtn').onclick=()=>{const s=ST.settings;$('#s-theme').innerHTML=allThemes().map(t=>`<option value="${t.id}">${esc(t.name)}</option>`).join('');$('#s-theme').value=s.theme;delete $('#s-theme').dataset.t;$('#s-font').value=s.font;$('#s-align').value=s.align;$('#s-maxch').value=s.maxch;$('#s-ltmax').value=s.lt_maxch||200;$('#s-vnums').checked=s.vnums;$('#s-showver').checked=s.show_version!==false;drawVersions(ST);setTab('gen');$('#setd').showModal();};
 $('#s-close').onclick=()=>$('#setd').close();
 function setTab(t){$$('#setTabs button').forEach(b=>b.classList.toggle('on',b.dataset.s===t));$('#set-gen').classList.toggle('hide',t!=='gen');$('#set-str').classList.toggle('hide',t!=='str');$('#set-bib').classList.toggle('hide',t!=='bib');$('#set-thm').classList.toggle('hide',t!=='thm');$('#setd').style.maxWidth=t==='thm'?'1040px':'';$('#setd').style.height=t==='thm'?'min(860px,94vh)':'';if(t==='thm')thPick(ST.settings.theme);}
 $$('#setTabs button').forEach(b=>b.onclick=()=>setTab(b.dataset.s));
-$('#s-save').onclick=async()=>{await api('/api/settings',{theme:$('#s-theme').value,font:$('#s-font').value,align:$('#s-align').value,maxch:+$('#s-maxch').value||520,lt_maxch:+$('#s-ltmax').value||200,vnums:$('#s-vnums').checked,show_version:$('#s-showver').checked});$('#setd').close();};
+$('#s-theme').onchange=()=>{$('#s-theme').dataset.t='1';};
+$('#s-save').onclick=async()=>{const th=$('#s-theme');const pl={font:$('#s-font').value,align:$('#s-align').value,maxch:+$('#s-maxch').value||520,lt_maxch:+$('#s-ltmax').value||200,vnums:$('#s-vnums').checked,show_version:$('#s-showver').checked};if(th.dataset.t==='1'&&th.value)pl.theme=th.value;await api('/api/settings',pl);$('#setd').close();};
 $('#remotebtn').onclick=()=>{drawLan();$('#remd').showModal();};$('#remclose').onclick=()=>$('#remd').close();
 $('#lanon').onclick=()=>api('/api/lan',{on:true});$('#lanoff').onclick=()=>api('/api/lan',{on:false});
 function drawLan(){if(!ST)return;const l=ST.lan;$('#lanurl').innerHTML=l.on?('<b>Open this on the phone:</b><br>'+esc(l.url)):'Currently off.';$('#lanon').disabled=l.on;$('#lanoff').disabled=!l.on;}
@@ -5510,7 +6022,7 @@ $('#tplus').onclick=()=>tcmd('extend',{sec:60});$('#tminus').onclick=()=>tcmd('e
 $('#treset').onclick=()=>{if(confirm('Reset the timer?'))tcmd('reset');};
 function drawTimer(){
   if(!ST)return;const now=nowMs(),I=timerInfo(ST,now),items=I.items;
-  $('#chipClock').textContent=fmtClock(now);
+  $('#chipClock').textContent=fmtDate(now)+'  \u00b7  '+fmtClock(now);
   $('#tsub').textContent=items.length?(items.length+' items'):'no order of service yet';
   const running=I.started&&!I.finished;$('#tbig').classList.toggle('hide',!running);$('#chipTimer').classList.toggle('hide',!running);
   if(running){$('#ttitle').textContent=I.cur.title;$('#big').textContent=fmtDur(I.remaining);
@@ -6033,7 +6545,7 @@ function thSave(){if(TED.builtin)return;clearTimeout(TSAVE);$('#thMsg').textCont
 
 $('#thNew').onclick=async()=>{const base=Object.assign({},TED||THEME_DEF);delete base.builtin;base.id='';base.name='My theme';const r=await api('/api/theme/save',{theme:base});if(r.ok){await new Promise(x=>setTimeout(x,400));thPick(r.id);}else alert(r.error);};
 $('#thCopy').onclick=async()=>{const base=Object.assign({},TED);delete base.builtin;base.id='';base.name=TED.name+' (mine)';const r=await api('/api/theme/save',{theme:base});if(r.ok){await new Promise(x=>setTimeout(x,400));thPick(r.id);}else alert(r.error);};
-$('#thUse').onclick=async()=>{if(TED.builtin||TED.id){await api('/api/settings',{theme:TSEL});$('#thMsg').textContent='This theme is now on the Output screen.';}};
+$('#thUse').onclick=async()=>{if(TED.builtin||TED.id){await api('/api/settings',{theme:TSEL});const st=$('#s-theme');if(st.querySelector('option[value="'+TSEL+'"]'))st.value=TSEL;delete st.dataset.t;$('#thMsg').textContent='This theme is now on the Output screen.';}};
 $('#thDel').onclick=async()=>{if(TED.builtin||!confirm('Delete the theme "'+TED.name+'"?'))return;await api('/api/theme/delete',{id:TSEL});await new Promise(x=>setTimeout(x,400));thPick(ST.settings.theme);};
 /* board */
 let BD=[],BDEDIT=false;
@@ -6239,26 +6751,62 @@ const UI_ICONS={
 })();
 const LTD={items:[],style:'bar',accent:'#6d5dfc',pos:'left',size:100,hold:8};let LTEDIT='',LTRK='';
 function ltCfg(){return Object.assign({},LTD,(ST&&ST.settings&&ST.settings.lt)||{});}
-function ltForm(){return {style:$('#ltStyle').value,accent:$('#ltAcc').value,pos:$('#ltPos').value,vpos:$('#ltV').value,size:+$('#ltSize').value};}
+function ltForm(){return {style:$('#ltStyle').value,accent:$('#ltAcc').value,pos:$('#ltPos').value,vpos:$('#ltV').value,edge:+$('#ltEdge').value,size:+$('#ltSize').value};}
 function ltPrev(){const b=$('#ltPrevBox');if(!b||!b.clientHeight)return;ltBuild($('#ltPrev'),$('#ltL1').value||'Pastor John Smith',$('#ltL2').value||'Senior Pastor',ltForm(),b.clientHeight/100);$('#ltPrev').classList.add('on');}
 function lwSync(){
   const s=(ST&&ST.settings)||{},ae=document.activeElement&&document.activeElement.id;if(!$('#lwH'))return;
   $$('#lwPos button').forEach(b=>b.classList.toggle('on',b.dataset.v===(s.lw_pos||'bottom')));
-  if(ae!=='lwH')$('#lwH').value=s.lw_h||20;$('#lwHV').textContent=s.lw_h||20;if(ae!=='lwO')$('#lwO').value=s.lw_op==null?86:s.lw_op;$('#lwOV').textContent=s.lw_op==null?86:s.lw_op;
+  if(ae!=='lwE')$('#lwE').value=s.lw_edge==null?4:s.lw_edge;$('#lwEV').textContent=s.lw_edge==null?4:s.lw_edge;if(ae!=='lwH')$('#lwH').value=s.lw_h||20;$('#lwHV').textContent=s.lw_h||20;if(ae!=='lwO')$('#lwO').value=s.lw_op==null?86:s.lw_op;$('#lwOV').textContent=s.lw_op==null?86:s.lw_op;
 }
-function ltRender(){lwSync();
+let TKEDIT='',TKRK='';
+function tkCfg(){return Object.assign({items:[],pos:'bottom',speed:5,size:100,color:'#ffffff',bg:'#0b0e18',op:90},(ST&&ST.settings&&ST.settings.tk)||{});}
+function tkRender(){
+  if(!$('#tkList'))return;const c=tkCfg(),t=(ST&&ST.tk)||{};
+  $('#tkStat').classList.toggle('on',!!t.on);$('#tkHide').classList.toggle('hide',!t.on);
+  $('#tkStatT').innerHTML=t.on?('<b>Scrolling now:</b> '+esc(t.text.length>90?t.text.slice(0,90)+'\u2026':t.text)):'Nothing scrolling.';
+  const rk=JSON.stringify([c,t.on,t.id]);if(rk===TKRK)return;TKRK=rk;
+  $('#tkList').innerHTML=c.items.length?c.items.map(it=>{const on=t.on&&t.id===it.id;return '<div class="ltrow'+(on?' live':'')+'" data-id="'+it.id+'"><div class="ltx"><b style="font-weight:600">'+esc(it.text)+'</b></div><button class="btn sm '+(on?'':'live')+'" data-a="'+(on?'hide':'show')+'">'+(on?'Hide':'Show')+'</button><button class="btn sm" data-a="edit">Edit</button><button class="btn sm" data-a="del">Delete</button></div>';}).join(''):'<p class="kbd">Saved messages will appear here.</p>';
+  const ae=document.activeElement&&document.activeElement.id;
+  $$('#tkPos button').forEach(b=>b.classList.toggle('on',b.dataset.v===c.pos));
+  if(ae!=='tkSp')$('#tkSp').value=c.speed;$('#tkSpV').textContent=c.speed;if(ae!=='tkSz')$('#tkSz').value=c.size;$('#tkSzV').textContent=c.size;
+  if(ae!=='tkCol')$('#tkCol').value=c.color;if(ae!=='tkBg')$('#tkBg').value=c.bg;if(ae!=='tkOp')$('#tkOp').value=c.op;$('#tkOpV').textContent=c.op;
+  $('#mainTabs>[data-v="lt"]').classList.toggle('rec',!!t.on||!!((ST&&ST.lt)||{}).on);
+}
+function ltRender(){lwSync();tkRender();
   if(!$('#ltList'))return;const c=ltCfg(),lt=(ST&&ST.lt)||{};
   if(ST&&ST.dkey){const o=location.origin+'/output?obs=1&t='+ST.dkey;$('#ltUrl').value=location.origin+'/output?lt=only&t='+ST.dkey;$('#obsU1').value=o;$('#obsU2').value=o+'&clear=1';$('#obsU3').value=$('#ltUrl').value;}
-  $('#mainTabs>[data-v="lt"]').classList.toggle('rec',!!lt.on);
+  $('#mainTabs>[data-v="lt"]').classList.toggle('rec',!!lt.on||!!((ST&&ST.tk)||{}).on);
   $('#ltStat').classList.toggle('on',!!lt.on);$('#ltHide').classList.toggle('hide',!lt.on);
   $('#ltStatT').innerHTML=lt.on?('<b>On the screen:</b> '+esc(lt.l1)+(lt.l2?' &middot; '+esc(lt.l2):'')):'Nothing on the screen.';
   const rk=JSON.stringify([c,lt.on,lt.id]);if(rk===LTRK)return;LTRK=rk;
   $('#ltList').innerHTML=c.items.length?c.items.map(it=>{const on=lt.on&&lt.id===it.id;return '<div class="ltrow'+(on?' live':'')+'" data-id="'+it.id+'"><div class="ltx"><b>'+esc(it.l1||'(no name)')+'</b><span>'+esc(it.l2)+'</span></div><button class="btn sm '+(on?'':'live')+'" data-a="'+(on?'hide':'show')+'">'+(on?'Hide':'Show')+'</button><button class="btn sm" data-a="edit">Edit</button><button class="btn sm" data-a="del" title="Delete">&times;</button></div>';}).join(''):'<div class="empty">Type a name and title above, press <b>Save to the list</b>, and it will be here for next time.</div>';
   const ae=document.activeElement&&document.activeElement.id;
-  if(ae!=='ltStyle')$('#ltStyle').value=c.style;if(ae!=='ltAcc')$('#ltAcc').value=c.accent;if(ae!=='ltPos')$('#ltPos').value=c.pos;if(ae!=='ltV')$('#ltV').value=c.vpos||'bottom';if(ae!=='ltSize'){$('#ltSize').value=c.size;}$('#ltSizeV').textContent=c.size;if(ae!=='ltHold')$('#ltHold').value=c.hold;
+  if(ae!=='ltStyle')$('#ltStyle').value=c.style;if(ae!=='ltAcc')$('#ltAcc').value=c.accent;if(ae!=='ltPos')$('#ltPos').value=c.pos;if(ae!=='ltV')$('#ltV').value=c.vpos||'bottom';if(ae!=='ltSize'){$('#ltSize').value=c.size;}$('#ltSizeV').textContent=c.size;if(ae!=='ltEdge')$('#ltEdge').value=c.edge==null?7:c.edge;$('#ltEdgeV').textContent=c.edge==null?7:c.edge;if(ae!=='ltHold')$('#ltHold').value=c.hold;
   ltPrev();
 }
 let UPD_LATER=false,UPD_GONE=false;
+const hrQ=t=>esc(t.length>110?t.slice(0,110)+'\u2026':t);
+function hrBtns(e){return '<button class="btn sm live" data-hid="'+e.id+'" data-ha="show">Show</button><button class="btn sm" data-hid="'+e.id+'" data-ha="queue">Add to queue</button><button class="btn sm" data-hid="'+e.id+'" data-ha="ignore">Ignore</button>';}
+var HRK='';
+function drawHeard(S){
+  const hs=S.heard||[],now=S.now||Date.now()/1000,sk=S.settings||{};
+  const ask=hs.filter(e=>e.state==='ask').slice(0,3),fresh=hs.filter(e=>e.state==='opened'&&now-e.t<20).slice(0,1);
+  const bar=$('#hearBar');if(bar){const k=JSON.stringify([ask.map(e=>e.id),fresh.map(e=>e.id)]);
+    if(k!==bar.dataset.k){bar.dataset.k=k;bar.classList.toggle('hide',!ask.length&&!fresh.length);
+      bar.innerHTML=fresh.map(e=>'<div class="hr"><span class="grow">&#127911; The preacher said <b>'+esc(e.label)+'</b>, so it is now on the Output screen.</span><button class="btn sm" data-hid="'+e.id+'" data-ha="blank">Blank the screen</button><button class="btn sm" data-hid="'+e.id+'" data-ha="ok">OK</button></div>').join('')+
+        ask.map(e=>'<div class="hr"><span class="grow">&#127911; '+(e.kind==='text'?'That sounded like':'Heard')+' <b>'+esc(e.label)+'</b>'+(e.text?' <q>'+hrQ(e.text)+'</q>':'')+'</span>'+hrBtns(e)+'</div>').join('');}}
+  if(!$('#hrList'))return;const ae=document.activeElement&&document.activeElement.id;
+  if(ae!=='hrRef')$('#hrRef').value=sk.hear_ref||'auto';if(ae!=='hrTxt')$('#hrTxt').value=sk.hear_txt||'ask';
+  const k2=JSON.stringify(hs.map(e=>[e.id,e.state]));if(k2===HRK)return;HRK=k2;
+  const st={opened:'Opened on screen',shown:'Shown',queued:'In your queue',ignored:'Ignored',ask:'Waiting for you'};
+  $('#hrList').innerHTML=hs.length?hs.map(e=>'<div class="hrow"><div class="grow"><b>'+esc(e.label)+'</b> <small style="display:inline">'+(e.kind==='text'?'read or retold':'called out')+' &middot; '+st[e.state]+'</small><small><q>'+hrQ(e.heard||'')+'</q></small></div>'+(e.state==='ask'?hrBtns(e):e.state==='ignored'||e.state==='opened'||e.state==='shown'?'<button class="btn sm" data-hid="'+e.id+'" data-ha="show">Show again</button>':'')+'</div>').join('')+'<div class="row"><button class="btn sm" id="hrClr">Clear this list</button></div>':'<p class="kbd">Nothing heard yet.</p>';
+}
+setInterval(()=>{if(typeof ST!=='undefined'&&ST)drawHeard(ST);},2500);
+document.addEventListener('click',async e=>{const b=e.target.closest&&e.target.closest('[data-hid]');
+  if(b){const a=b.dataset.ha;if(a==='blank'){await api('/api/display',{mode:'blank'});b.closest('.hr').remove();return;}if(a==='ok'){b.closest('.hr').remove();return;}await api('/api/heard/act',{id:b.dataset.hid,act:a});return;}
+  if(e.target.id==='hrClr'){await api('/api/heard/clear',{});}
+  if(e.target.id==='hrGo'||false){const r=await api('/api/heard/try',{text:$('#hrTry').value});$('#hrMsg').textContent=r.ok?'Done. See what it did below.':r.error;}
+});
 function drawUpd(S){
   const u=S.update;if(!u)return;const bar=$('#updBar');
   const show=u.avail&&!u.skipped&&!UPD_LATER&&u.on!==false;
@@ -6266,6 +6814,7 @@ function drawUpd(S){
   if(show&&!UPD_GONE)bar.innerHTML='<span class="grow">&#127381; <b>Sunday Control '+esc(u.ver)+'</b> is ready to download. You have '+esc(u.cur)+'.</span><button class="btn sm pri" id="updDl">Download update</button><button class="btn sm" id="updNotes">What&rsquo;s new</button><button class="btn sm" id="updLater">Later</button><a class="sk" id="updSkip">Skip this version</a>';
   const t=$('#updTxt');if(t){t.textContent=u.avail?('Version '+u.ver+' is available. You have '+u.cur+'.'+(u.skipped?' (You chose to skip it.)':'')):u.err==='offline'?('You have version '+u.cur+'. Could not reach the internet to check.'):u.err?('You have version '+u.cur+'. Could not read the latest version just now.'):u.ver?('You are up to date: version '+u.cur+'.'):('You have version '+u.cur+'.');$('#updAuto').checked=u.on!==false;}
 }
+$('#hrRef').onchange=$('#hrTxt').onchange=()=>api('/api/heard/set',{hear_ref:$('#hrRef').value,hear_txt:$('#hrTxt').value});
 $$('#layScr button').forEach(b=>b.onclick=()=>api('/api/layout',{lay_scr:b.dataset.v}));$$('#laySly button').forEach(b=>b.onclick=()=>api('/api/layout',{lay_sly:b.dataset.v}));
 (function(){
   const msg=t=>{$('#ltMsg').textContent=t;setTimeout(()=>{if($('#ltMsg').textContent===t)$('#ltMsg').textContent='';},3500);};
@@ -6280,16 +6829,28 @@ $$('#layScr button').forEach(b=>b.onclick=()=>api('/api/layout',{lay_scr:b.datas
     else if(b.dataset.a==='edit'){LTEDIT=id;$('#ltL1').value=it.l1;$('#ltL2').value=it.l2;$('#ltSave').textContent='Update this one';$('#ltCancel').classList.remove('hide');ltPrev();$('#ltL1').focus();}
     else if(b.dataset.a==='del'&&confirm('Delete "'+it.l1+'" from the list?')){await api('/api/lt/delete',{id});if(LTEDIT===id)clear();}};
   const sv=()=>{clearTimeout(sv.t);sv.t=setTimeout(()=>api('/api/lt/style',Object.assign(ltForm(),{hold:+$('#ltHold').value||0})),150);};
-  ['ltStyle','ltAcc','ltPos','ltV','ltHold'].forEach(i=>$('#'+i).onchange=sv);$('#ltAcc').oninput=()=>{ltPrev();sv();};$('#ltSize').oninput=()=>{$('#ltSizeV').textContent=$('#ltSize').value;ltPrev();sv();};
+  ['ltStyle','ltAcc','ltPos','ltV','ltHold'].forEach(i=>$('#'+i).onchange=sv);$('#ltAcc').oninput=()=>{ltPrev();sv();};$('#ltEdge').oninput=()=>{$('#ltEdgeV').textContent=$('#ltEdge').value;ltPrev();sv();};$('#ltSize').oninput=()=>{$('#ltSizeV').textContent=$('#ltSize').value;ltPrev();sv();};
   ['ltStyle','ltPos','ltV'].forEach(i=>$('#'+i).addEventListener('change',ltPrev));
   $$('#lwPos button').forEach(b=>b.onclick=()=>api('/api/layout',{lw_pos:b.dataset.v}));
-  const lws=()=>{clearTimeout(lws.t);lws.t=setTimeout(()=>api('/api/layout',{lw_h:+$('#lwH').value,lw_op:+$('#lwO').value}),120);};
+  const lws=()=>{clearTimeout(lws.t);lws.t=setTimeout(()=>api('/api/layout',{lw_h:+$('#lwH').value,lw_op:+$('#lwO').value,lw_edge:+$('#lwE').value}),120);};$('#lwE').oninput=()=>{$('#lwEV').textContent=$('#lwE').value;lws();};
   $('#lwH').oninput=()=>{$('#lwHV').textContent=$('#lwH').value;lws();};$('#lwO').oninput=()=>{$('#lwOV').textContent=$('#lwO').value;lws();};
   const copyIt=async i=>{let ok=false;try{await navigator.clipboard.writeText(i.value);ok=true;}catch(e){}
     if(!ok){i.focus();i.select();try{ok=document.execCommand('copy');}catch(e){}}
     if(ok){try{i.setSelectionRange(0,0);}catch(e){}i.blur();}return ok;};
   $$('.obscp').forEach(b=>b.onclick=async()=>{const ok=await copyIt($('#'+b.dataset.i));$('#obsMsg').textContent=ok?'Address copied.':'Could not copy. Click the address, press Ctrl+A, then Ctrl+C.';});
   $('#ltCopy').onclick=async()=>msg(await copyIt($('#ltUrl'))?'Copied.':'Could not copy. Click the address, press Ctrl+A, then Ctrl+C.');
+  const tmsg=t=>{$('#tkMsg').textContent=t;setTimeout(()=>{if($('#tkMsg').textContent===t)$('#tkMsg').textContent='';},3500);};
+  const tclear=()=>{TKEDIT='';$('#tkText').value='';$('#tkSave').textContent='Save to the list';$('#tkCancel').classList.add('hide');};
+  $('#tkNow').onclick=async()=>{const r=await api('/api/tk/show',{text:$('#tkText').value});if(!r.ok)tmsg(r.error);};
+  $('#tkSave').onclick=async()=>{const r=await api('/api/tk/save',{id:TKEDIT,text:$('#tkText').value});if(!r.ok)return tmsg(r.error);tclear();tmsg('Saved.');};
+  $('#tkCancel').onclick=tclear;$('#tkHide').onclick=()=>api('/api/tk/hide',{});
+  $('#tkList').onclick=async e=>{const b=e.target.closest('button');if(!b)return;const id=b.closest('.ltrow').dataset.id,it=tkCfg().items.find(x=>x.id===id);if(!it)return;
+    if(b.dataset.a==='show')await api('/api/tk/show',{id});else if(b.dataset.a==='hide')await api('/api/tk/hide',{});
+    else if(b.dataset.a==='edit'){TKEDIT=id;$('#tkText').value=it.text;$('#tkSave').textContent='Update this one';$('#tkCancel').classList.remove('hide');$('#tkText').focus();}
+    else if(b.dataset.a==='del'&&confirm('Delete this saved message?')){await api('/api/tk/delete',{id});if(TKEDIT===id)tclear();}};
+  const tks=()=>{clearTimeout(tks.t);tks.t=setTimeout(()=>api('/api/tk/style',{speed:+$('#tkSp').value,size:+$('#tkSz').value,color:$('#tkCol').value,bg:$('#tkBg').value,op:+$('#tkOp').value}),120);};
+  $$('#tkPos button').forEach(b=>b.onclick=()=>api('/api/tk/style',{pos:b.dataset.v}));
+  $('#tkSp').oninput=()=>{$('#tkSpV').textContent=$('#tkSp').value;tks();};$('#tkSz').oninput=()=>{$('#tkSzV').textContent=$('#tkSz').value;tks();};$('#tkOp').oninput=()=>{$('#tkOpV').textContent=$('#tkOp').value;tks();};$('#tkCol').oninput=tks;$('#tkBg').oninput=tks;
   document.querySelector('#mainTabs>[data-v="lt"]').addEventListener('click',()=>setTimeout(ltPrev,60));
 })();
 document.addEventListener('click',async e=>{const id=e.target&&e.target.id;if(id==='updDl'){const r=await api('/api/update',{action:'download'});UPD_GONE=true;$('#updBar').innerHTML='<span class="grow">Your browser is downloading the update. When it finishes, <b>close Sunday Control</b>, open the downloaded file and follow the steps. Your songs and settings are kept.</span><button class="btn sm" id="updOk">OK</button>';}
@@ -6300,7 +6861,7 @@ document.addEventListener('click',async e=>{const id=e.target&&e.target.id;if(id
  else if(id==='updNow'){$('#updTxt').textContent='Checking\u2026';await api('/api/update',{action:'check'});drawUpd(ST);}
  else if(id==='updAuto'){await api('/api/update',{action:'auto',on:$('#updAuto').checked});}});
 function render(S){
-  drawUpd(S);ltRender();drawPP(S);$$('#layScr button').forEach(b=>b.classList.toggle('on',b.dataset.v===(S.settings.lay_scr||'full')));$$('#laySly button').forEach(b=>b.classList.toggle('on',b.dataset.v===(S.settings.lay_sly||'full')));$('#verTag').textContent=S.update?'v'+S.update.cur:'';
+  drawUpd(S);drawHeard(S);ltRender();drawPP(S);$$('#layScr button').forEach(b=>b.classList.toggle('on',b.dataset.v===(S.settings.lay_scr||'full')));$$('#laySly button').forEach(b=>b.classList.toggle('on',b.dataset.v===(S.settings.lay_sly||'full')));$('#verTag').textContent=S.update?'v'+S.update.cur:'';
   $('#tAuto').checked=S.runsheet.auto!==false;$('#tRehearse').checked=!!S.runsheet.rehearsal;$('#tStage').checked=!!S.runsheet.stage_warn;$('#chipReh').classList.toggle('hide',!S.runsheet.rehearsal);
   const L=S.live;
   const nv=(S.bible.versions||[]).length;

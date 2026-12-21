@@ -16,6 +16,8 @@ A free church-service operator console for Windows. It runs on your own computer
 - **Quotes** - send a flagged quote to the screen with one click.
 - **Phone remote** - control it from a phone on the same Wi-Fi.
 - **Lower thirds** - a name and title bar that slides in over the Output screen (three looks, your colour, auto-hide). Also works as a see-through OBS browser source for livestreams.
+- **Scripture the preacher calls** - while listening to the sermon, a spoken reference ("John 3:16", "turn to Psalm 23") opens on the Output screen by itself, and a verse that is read or retold without a reference is offered for you to approve.
+- **Scrolling text** - a line of announcements that scrolls along the top or bottom of the Output screen (Lower thirds tab). You choose the speed, size and colours.
 - **Video behind the words** - a looping video behind scripture, lyrics and slides on the Output screen.
 - **Media** library, themes, and a live-output panel on every tab.
 
