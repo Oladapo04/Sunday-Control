@@ -45,7 +45,7 @@ import urllib.error
 import urllib.request
 from urllib.parse import parse_qs, quote, urlparse
 
-APP_VERSION = "1.3.6"
+APP_VERSION = "1.4.0"
 _DATA_ROOT = os.environ.get("APPDATA") or os.path.join(os.path.expanduser("~"), ".config")
 APP_DIR = os.path.join(_DATA_ROOT, "Sunday Control")
 _OLD_DIR = os.path.join(_DATA_ROOT, "CHOP Generator", "Sunday Control")      # where earlier versions kept their files
@@ -1568,7 +1568,7 @@ VER = [1]
 LAST_SEEN = [time.time()]
 
 DEFAULT_SETTINGS = {"theme": "dark", "font": "Segoe UI", "vnums": False, "maxch": 520, "align": "center", "view": "verse",
-                    "show_version": True, "themes": [], "media": [], "upd_check": True, "upd_skip": "", "lay_scr": "full", "lay_sly": "full", "hear_ref": "auto", "hear_txt": "ask", "lw_pos": "bottom", "lw_edge": 4, "lw_h": 20, "lw_op": 86, "lt_maxch": 200}
+                    "show_version": True, "splash": True, "themes": [], "media": [], "upd_check": True, "upd_skip": "", "lay_scr": "full", "lay_sly": "full", "hear_ref": "auto", "hear_txt": "ask", "lw_pos": "bottom", "lw_edge": 4, "lw_h": 20, "lw_op": 86, "lt_maxch": 200}
 SETTINGS = dict(DEFAULT_SETTINGS)
 LIVE = {"mode": "blank", "label": "", "qid": None, "page": 0, "pagecount": 0, "text": [], "scale": 1.0,
         "book": None, "chapter": None, "verse": None, "pstart": None, "pend": None, "plabel": "",
@@ -2834,10 +2834,10 @@ def _whisper_run(wav, model, prompt, beam, noctx=True):
 
 def _whisper_text(wav, prev="", model=None, quick=False, usectx=True):
     if not (SC["whisper"] and os.path.isfile(SC["whisper"])):
-        raise ValueError("The whisper program was not found. Check the paths under Setup.")
+        raise ValueError("The whisper program was not found. Check the paths in Settings, Sermon tab.")
     model = model if (model and os.path.isfile(model)) else SC["model"]
     if not (model and os.path.isfile(model)):
-        raise ValueError("The whisper model file was not found. Check the paths under Setup.")
+        raise ValueError("The whisper model file was not found. Check the paths in Settings, Sermon tab.")
     base = " ".join(x for x in (SC.get("vocab", ""), _BOOK_HINT) if x).strip()
     prompt = (base + " " + (prev[-220:] if usectx else "")).strip()[-(430 if quick else 700):]
     try:
@@ -2910,7 +2910,7 @@ def _transcribe_pcm(pcm, t):
 
 def _transcribe_file(path):
     if not (SC["ffmpeg"] and os.path.isfile(SC["ffmpeg"])):
-        raise ValueError("ffmpeg was not found. Check the paths under Setup.")
+        raise ValueError("ffmpeg was not found. Check the paths in Settings, Sermon tab.")
     out = os.path.join(SERM_TMP, "f" + uuid.uuid4().hex[:6])
     os.makedirs(out, exist_ok=True)
     try:
@@ -3744,7 +3744,7 @@ def api_sermon_mic(req):
     if on:
         for k, n in (("whisper", "the whisper program"), ("model", "the whisper model file")):
             if not (SC[k] and os.path.isfile(SC[k])):
-                raise ValueError(f"Set {n} first (open Setup and press Find them for me).")
+                raise ValueError(f"Set {n} first (open Settings, Sermon tab, and press Find them for me).")
         SERMON["base"] = SERMON["segs"][-1]["t"] + 10 if SERMON["segs"] else 0
         SERMON["err"] = ""
     SERMON["mic"] = on
@@ -3820,9 +3820,9 @@ def sermon_handle_audio(raw, query):
 
 def sermon_handle_upload(rfile, n, query):
     if not (SC["ffmpeg"] and os.path.isfile(SC["ffmpeg"])):
-        raise ValueError("ffmpeg was not found. Set it under Setup first.")
+        raise ValueError("ffmpeg was not found. Set it in Settings, Sermon tab, first.")
     if not (SC["whisper"] and os.path.isfile(SC["whisper"]) and SC["model"] and os.path.isfile(SC["model"])):
-        raise ValueError("Set the whisper program and model under Setup first.")
+        raise ValueError("Set the whisper program and model in Settings, Sermon tab, first.")
     os.makedirs(SERM_TMP, exist_ok=True)
     name = re.sub(r"[^A-Za-z0-9._-]", "_", os.path.basename(parse_qs(query).get("name", ["recording"])[0]))[-60:]
     path = os.path.join(SERM_TMP, uuid.uuid4().hex[:6] + "-" + name)
@@ -4626,7 +4626,12 @@ class Handler(BaseHTTPRequestHandler):
         tok = TOKEN if role == "master" else DISPLAY_KEY if role == "display" else REMOTE_TOKEN
         pages = {"/": PAGE_CONTROL, "/output": PAGE_OUTPUT, "/stage": PAGE_STAGE, "/remote": PAGE_REMOTE}
         if u.path in pages and (u.path != "/" or role == "master"):
-            return self._send(200, pages[u.path].replace("__COMMON__", COMMON_JS).replace("__LTCSS__", LT_CSS).replace("__TOKEN__", tok),
+            page = pages[u.path]
+            if u.path == "/":
+                show = bool(SETTINGS.get("splash", True)) and not SPLASH_DONE[0] and (not os.environ.get("SUNDAY_NO_BROWSER") or bool(os.environ.get("SUNDAY_FORCE_SPLASH")))
+                SPLASH_DONE[0] = True
+                page = page.replace("__SPLASH__", SPLASH_HTML if show else "")
+            return self._send(200, page.replace("__COMMON__", COMMON_JS).replace("__LTCSS__", LT_CSS).replace("__TOKEN__", tok),
                               "text/html; charset=utf-8")
         if u.path == "/ping":
             q = parse_qs(u.query)
@@ -5477,8 +5482,35 @@ function render(S){
 startPoll(render);setInterval(draw,500);
 </script></body></html>"""
 
+SPLASH_DONE = [False]                                                      # the opening logo is shown once each time the app starts
+SPLASH_HTML = r"""<div id="splash" aria-label="Sunday Control"><style>
+#splash{position:fixed;inset:0;z-index:99999;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:0;background:radial-gradient(ellipse at 50% 42%,#231a5c 0%,#120f2e 55%,#0a091a 100%);color:#f2eeff;font-family:"Segoe UI",system-ui,sans-serif;cursor:pointer;transition:opacity .6s ease}
+#splash.out{opacity:0;pointer-events:none}
+#splash .spmark{width:min(34vh,260px);height:min(34vh,260px);filter:drop-shadow(0 18px 40px rgba(0,0,0,.45));animation:spIn .7s ease-out both}
+#splash h1{margin:30px 0 0;font-size:clamp(26px,4.4vh,40px);font-weight:650;letter-spacing:.01em;animation:spUp .8s ease-out 1.5s both}
+#splash p{margin:8px 0 0;font-size:clamp(13px,1.9vh,16px);color:#b9b2e0;animation:spUp .8s ease-out 1.8s both}
+#splash .spbar{position:absolute;left:50%;bottom:9vh;width:min(300px,56vw);height:6px;margin-left:calc(min(300px,56vw)/-2);background:rgba(255,255,255,.14);border-radius:6px}
+#splash .spbar i{display:block;height:100%;width:100%;border-radius:6px;background:linear-gradient(90deg,#ffdc7a,#ff7a3a);transform-origin:left;animation:spFill 5s linear both}
+#splash .spbar b{position:absolute;top:50%;left:0;width:20px;height:34px;margin-top:-17px;border-radius:8px;background:#fff;box-shadow:0 3px 10px rgba(0,0,0,.4);animation:spKnob 5s linear both}
+#splash .spbar b::after{content:"";position:absolute;left:8px;top:7px;width:4px;height:20px;border-radius:2px;background:#7c5cff}
+#splash small{position:absolute;bottom:5vh;font-size:12px;color:#8a83b8}
+@keyframes spIn{from{opacity:0;transform:scale(.94)}to{opacity:1;transform:none}}
+@keyframes spUp{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
+@keyframes spFill{from{transform:scaleX(0)}to{transform:scaleX(1)}}
+@keyframes spKnob{from{left:0}to{left:calc(100% - 20px)}}
+@media (prefers-reduced-motion:reduce){#splash *{animation-duration:.01s!important;animation-delay:0s!important}#splash .spbar i,#splash .spbar b{animation-duration:5s!important}}
+</style>
+<svg class="spmark" viewBox="0 0 1024 1024" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><defs><linearGradient id="spt" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#34277a"/><stop offset="1" stop-color="#0f0d24"/></linearGradient><linearGradient id="sps" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffdc7a"/><stop offset="1" stop-color="#ff7a3a"/></linearGradient><clipPath id="spc"><rect x="0" y="0" width="1024" height="666"/></clipPath></defs>
+<rect width="1024" height="1024" rx="230" fill="url(#spt)"/><g><path class="spsun" d="M252 620a260 260 0 0 1 520 0z" fill="url(#sps)"/></g>
+<rect x="170" y="670" width="684" height="44" rx="22" fill="#f2eeff"/><g class="spknob"><rect x="668" y="634" width="80" height="116" rx="26" fill="#fff"/><rect x="700" y="660" width="16" height="64" rx="8" fill="#7c5cff"/></g></svg>
+<h1>Sunday Control</h1><p>Scripture, lyrics and screens for your service</p>
+<div class="spbar"><i></i><b></b></div><small>Click anywhere to skip</small>
+<script>(function(){const e=document.getElementById('splash');let done=false;function close(){if(done)return;done=true;e.classList.add('out');setTimeout(()=>e.remove(),700);}
+e.addEventListener('click',close);addEventListener('keydown',close,{once:true});setTimeout(close,5000);})();</script></div>
+"""
+
 PAGE_CONTROL = r"""<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Sunday Control</title><style>
+<title>Sunday Control</title><link rel="icon" href="data:image/svg+xml,%3Csvg viewBox=%220 0 1024 1024%22 xmlns=%22http://www.w3.org/2000/svg%22 aria-hidden=%22true%22%3E%3Cdefs%3E%3ClinearGradient id=%22fvt%22 x1=%220%22 y1=%220%22 x2=%221%22 y2=%221%22%3E%3Cstop offset=%220%22 stop-color=%22%2334277a%22/%3E%3Cstop offset=%221%22 stop-color=%22%230f0d24%22/%3E%3C/linearGradient%3E%3ClinearGradient id=%22fvs%22 x1=%220%22 y1=%220%22 x2=%220%22 y2=%221%22%3E%3Cstop offset=%220%22 stop-color=%22%23ffdc7a%22/%3E%3Cstop offset=%221%22 stop-color=%22%23ff7a3a%22/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width=%221024%22 height=%221024%22 rx=%22230%22 fill=%22url%28%23fvt%29%22/%3E%3Cpath d=%22M252 620a260 260 0 0 1 520 0z%22 fill=%22url%28%23fvs%29%22/%3E%3Crect x=%22170%22 y=%22670%22 width=%22684%22 height=%2244%22 rx=%2222%22 fill=%22%23f2eeff%22/%3E%3Crect x=%22668%22 y=%22634%22 width=%2280%22 height=%22116%22 rx=%2226%22 fill=%22%23fff%22/%3E%3Crect x=%22700%22 y=%22660%22 width=%2216%22 height=%2264%22 rx=%228%22 fill=%22%237c5cff%22/%3E%3C/svg%3E"><style>
 :root{--bg:#0d1017;--panel:#151a24;--panel2:#1b2130;--line:#262d3d;--ink:#e9ecf3;--mut:#8c96aa;--acc:#7c5cff;--acc2:#a28dff;--ok:#3ddc97;--warn:#f5c04a;--err:#ff6b6b;--live:#ff3b4e;--shadow:0 6px 22px rgba(0,0,0,.35)}
 html.light{--bg:#eef0f5;--panel:#fff;--panel2:#f4f5f9;--line:#dcdfe8;--ink:#1d2230;--mut:#6a7388;--acc:#5b3fd4;--acc2:#6d52e0;--ok:#16895a;--warn:#a06a00;--err:#c93b3b;--shadow:0 6px 18px rgba(30,40,70,.12)}
 *{box-sizing:border-box}html,body{height:100%}
@@ -5669,7 +5701,7 @@ body{font:14px/1.45 "Segoe UI Variable Text","Segoe UI",system-ui,-apple-system,
 .ico{width:18px;height:18px;flex:none;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 /* top bar */
 .top{padding:10px 18px;background:var(--bg);border-bottom:0;gap:16px}
-.brand{font-size:15.5px;font-weight:650;letter-spacing:0;gap:10px}.logo{width:30px;height:30px;border-radius:9px;background:linear-gradient(145deg,var(--acc2),var(--acc) 60%,#5a47c9);box-shadow:inset 0 1px 0 rgba(255,255,255,.25)}
+.brand{font-size:15.5px;font-weight:650;letter-spacing:0;gap:10px}.logo{width:30px;height:30px;border-radius:9px;background:none;box-shadow:none;display:block;flex:none}.logo svg{width:30px;height:30px;display:block}
 .chip{padding:5px 12px;background:var(--panel);border:1px solid var(--line);font-size:12.5px}.chip i{width:7px;height:7px;box-shadow:0 0 0 3px rgba(255,255,255,.04)}.chip.ok i{box-shadow:0 0 0 3px rgba(65,211,154,.16)}.chip.warn i{box-shadow:0 0 0 3px rgba(240,182,74,.14)}
 .chip.t{font-variant-numeric:tabular-nums;font-weight:600;letter-spacing:.2px}
 /* tabs */
@@ -5747,9 +5779,9 @@ dialog::backdrop{background:rgba(6,7,9,.66);backdrop-filter:blur(2px)}
 /* timer */
 #big{font-size:58px;font-weight:700;letter-spacing:-.5px}
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
-</style></head><body class="app">
+</style></head><body class="app">__SPLASH__
 <div class="topwrap"><header class="top">
- <div class="brand"><span class="logo">&#10013;</span>Sunday Control <small id="verTag" style="font-weight:400;opacity:.55;font-size:11px;margin-left:4px"></small></div>
+ <div class="brand"><span class="logo"><svg viewBox="0 0 1024 1024" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><defs><linearGradient id="lgt" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#34277a"/><stop offset="1" stop-color="#0f0d24"/></linearGradient><linearGradient id="lgs" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffdc7a"/><stop offset="1" stop-color="#ff7a3a"/></linearGradient></defs><rect width="1024" height="1024" rx="230" fill="url(#lgt)"/><path d="M252 620a260 260 0 0 1 520 0z" fill="url(#lgs)"/><rect x="170" y="670" width="684" height="44" rx="22" fill="#f2eeff"/><rect x="668" y="634" width="80" height="116" rx="26" fill="#fff"/><rect x="700" y="660" width="16" height="64" rx="8" fill="#7c5cff"/></svg></span>Sunday Control <small id="verTag" style="font-weight:400;opacity:.55;font-size:11px;margin-left:4px"></small></div>
  <div class="chips"><span class="chip warn" id="chipOut"><i></i><span>Output screen not open</span></span>
   <span class="chip" id="chipBible"><i></i><span>No Bible loaded</span></span><span class="chip warn" id="chipPP" style="cursor:pointer" title="ProPresenter connection"><i></i><span>ProPresenter: not set up</span></span><span class="chip t" id="chipClock"></span><span class="chip t hide" id="chipTimer"></span><span class="chip hide" id="chipAir" style="background:rgba(255,59,78,.18);border-color:var(--live);color:var(--ink)"><i style="background:var(--live)"></i><span>ON AIR</span></span><span class="chip warn hide" id="chipReh"><i></i><span>REHEARSAL &mdash; nothing is sent</span></span></div>
 </header>
@@ -5831,13 +5863,14 @@ dialog::backdrop{background:rgba(6,7,9,.66);backdrop-filter:blur(2px)}
 
 
 
-<dialog id="setd"><h2>Settings</h2><div class="tabs2" id="setTabs" style="margin-top:0"><button data-s="gen" class="on">General</button><button data-s="str">Streaming</button><button data-s="bib">Bible versions</button><button data-s="thm">Screen themes</button></div><div id="set-gen">
+<dialog id="setd"><h2>Settings</h2><div class="tabs2" id="setTabs" style="margin-top:0"><button data-s="gen" class="on">General</button><button data-s="str">Streaming</button><button data-s="bib">Bible versions</button><button data-s="thm">Screen themes</button><button data-s="lt">Lower thirds</button><button data-s="sm">Sermon</button></div><div id="set-gen">
  <div class="row"><div style="flex:1"><label class="l">Screen theme (design your own with the Themes button)</label><select id="s-theme"><option value="dark">White on black</option><option value="navy">White on navy</option><option value="light">Dark on white</option></select></div>
  <div style="flex:1"><label class="l">Font</label><select id="s-font"><option>Segoe UI</option><option>Arial</option><option>Georgia</option><option>Times New Roman</option><option>Verdana</option><option>Calibri</option><option>Candara</option></select></div></div>
  <div class="row"><div style="flex:1"><label class="l">Text position</label><select id="s-align"><option value="center">Centred</option><option value="left">Left</option></select></div>
  <div style="flex:1"><label class="l">Most characters on one screen (when showing several verses)</label><input type="number" id="s-maxch" min="40" max="3000" step="10"></div></div>
  <div class="row"><div style="flex:1"><label class="l">Most characters on one screen in a lower third</label><input type="number" id="s-ltmax" min="40" max="3000" step="10"></div><div style="flex:1"></div></div>
  <label class="l" style="color:var(--ink)"><input type="checkbox" id="s-vnums"> Show verse numbers when several verses are on one screen</label>
+ <label class="l" style="color:var(--ink)"><input type="checkbox" id="s-splash"> Show the Sunday Control logo for five seconds when the app starts</label>
  <label class="l" style="color:var(--ink)"><input type="checkbox" id="s-showver"> Show the version name with the reference when more than one version is loaded</label>
   <div style="margin-top:14px;padding-top:10px;border-top:1px solid var(--line)"><label class="l" style="color:var(--ink);margin-top:0"><b>Updates</b></label><div class="kbd" id="updTxt"></div>
   <div class="row" style="margin-top:6px;align-items:center"><button class="btn sm" id="updNow">Check now</button><label class="l" style="color:var(--ink);margin:0 0 0 8px"><input type="checkbox" id="updAuto"> Tell me when a new version is out</label></div></div>
@@ -5854,7 +5887,59 @@ dialog::backdrop{background:rgba(6,7,9,.66);backdrop-filter:blur(2px)}
  <h2 style="margin-top:0">Bible versions</h2><div class="plist" id="s-versions"></div>
  <div class="row" style="margin-top:8px"><input type="text" id="addAbbr" placeholder="Short name for a new version, e.g. NKJV" style="width:260px;padding:8px 10px;border-radius:9px;background:var(--panel2);color:var(--ink);border:1px solid var(--line)"><input type="file" id="bibfile2" style="flex:1"></div><div id="bibmsg2" class="kbd" style="margin-top:4px"></div>
  <div class="kbd" style="margin-top:4px">Only load Bible versions you have the right to use. The KJV is in the public domain; most modern versions are copyrighted.</div>
- </div><div id="set-thm" class="hide">
+ </div><div id="set-sm" class="hide">
+ <p class="kbd" style="margin:6px 0">Set this up once: the Whisper program and model, how quickly words appear, and who writes the notes.</p>
+ <div id="smSetup">
+    <div style="display:grid;gap:8px;margin-top:10px">
+     <div class="row"><button class="btn sm" id="smFind">Find them for me</button><button class="btn sm" id="smCheck">Check</button><span id="smFinding" class="kbd"></span></div>
+     <div><label class="l">Whisper program (whisper-cli.exe)</label><input type="text" id="sfW" class="lyrform-in" style="width:100%" list="smWL" placeholder="C:\whisper.cpp\build\bin\Release\whisper-cli.exe"><datalist id="smWL"></datalist></div>
+     <div><label class="l">Whisper model file (ggml-*.bin)</label><input type="text" id="sfM" class="lyrform-in" style="width:100%" list="smML" placeholder="C:\whisper.cpp\models\ggml-small.en.bin"><datalist id="smML"></datalist><p class="kbd" id="smTip" style="margin-top:4px"></p></div>
+     <div><label class="l">Model for recordings (optional, can be bigger and slower)</label><input type="text" id="sfMR" class="lyrform-in" style="width:100%" list="smML" placeholder="C:\whisper.cpp\models\ggml-large-v3-turbo.bin"></div>
+     <div><label class="l">Words to help it spell right (names, places, church terms)</label><textarea id="sfV" rows="3" class="lyrform-in" style="width:100%" placeholder="Pastor Adeyemi, Lagos, Bethel, Hallelujah, Deuteronomy"></textarea></div>
+     <div><label class="l">How quickly words appear</label><select id="sfSpeed" class="sel"><option value="fast">Fast: 3 to 8 seconds (best for scripture)</option><option value="balanced">Balanced: 6 to 15 seconds</option><option value="careful">Careful: 10 to 25 seconds (most accurate)</option></select>
+     </div>
+     <div><label class="l">ffmpeg (only needed for recordings)</label><input type="text" id="sfF" class="lyrform-in" style="width:100%" list="smFL" placeholder="C:\ffmpeg\bin\ffmpeg.exe"><datalist id="smFL"></datalist></div>
+     <div class="two"><div><label class="l">Language</label><input type="text" id="sfL" class="lyrform-in" style="width:100%" list="smLL"><datalist id="smLL"><option value="en"><option value="auto"><option value="es"><option value="fr"><option value="pt"><option value="de"></datalist></div>
+      <div><label class="l">Processor threads</label><input type="number" id="sfT" class="lyrform-in" style="width:100%" min="1" max="32"></div></div>
+     <label class="l" style="color:var(--ink)"><input type="checkbox" id="sfAI"> Use AI to flag quotes and write the notes</label>
+     <div><label class="l">Write notes with</label><select id="sfProv" class="sel"><option value="claude">Claude (paid key)</option><option value="gemini">Gemini (free key)</option><option value="ollama">Ollama (free, on this computer)</option></select></div>
+     <div id="pvClaude" class="two"><div><label class="l">Claude key <span id="sfKeyS" class="kbd"></span></label><input type="password" id="sfK" class="lyrform-in" style="width:100%" autocomplete="off" placeholder="paste to set"></div>
+      <div><label class="l">Claude model</label><input type="text" id="sfC" class="lyrform-in" style="width:100%"></div></div>
+     <div id="pvGemini" class="two hide"><div><label class="l">Gemini key <span id="sfGKeyS" class="kbd"></span></label><input type="password" id="sfGK" class="lyrform-in" style="width:100%" autocomplete="off" placeholder="paste to set"></div>
+      <div><label class="l">Gemini model</label><input type="text" id="sfGM" class="lyrform-in" style="width:100%"></div></div>
+     <div id="pvOllama" class="two hide"><div><label class="l">Ollama model</label><input type="text" id="sfOM" class="lyrform-in" style="width:100%" placeholder="llama3.2:3b"></div>
+      <div><label class="l">Ollama address</label><input type="text" id="sfOU" class="lyrform-in" style="width:100%" placeholder="http://127.0.0.1:11434"></div></div>
+     <p class="kbd" id="pvHelp"></p>
+     <div id="smCheckOut" class="kbd"></div>
+    </div></div></div><div id="set-lt" class="hide">
+ <p class="kbd" style="margin:6px 0">How name bars, the scripture and lyrics bar and the scrolling text look. </p>
+<div style="position:sticky;top:0;z-index:3;background:var(--panel);padding-bottom:6px"><div class="ltprev" id="ltPrevBox"><div id="ltPrev" class="ltroot on"></div></div></div>
+   <div class="two"><div><label class="l">Style</label><select id="ltStyle" class="sel"><option value="bar">Dark bar with a colour edge</option><option value="box">Solid colour box</option><option value="clean">Plain text with an underline</option></select></div>
+   <div><label class="l">Colour</label><input type="color" id="ltAcc" style="width:100%;height:36px;border-radius:9px;border:1px solid var(--line);background:var(--panel2)"></div></div>
+   <div class="two"><div><label class="l">Side</label><select id="ltPos" class="sel"><option value="left">Left</option><option value="center">Centre</option><option value="right">Right</option></select></div>
+   <div><label class="l">Top or bottom</label><select id="ltV" class="sel"><option value="bottom">Bottom of the screen</option><option value="top">Top of the screen</option></select></div></div>
+   <label class="l">Distance from the edge: <span id="ltEdgeV">7</span></label><input type="range" id="ltEdge" min="0" max="25" step="1" value="7">
+   <label class="l">Hide by itself after (seconds, 0 = stay until I hide it)</label><input type="number" id="ltHold" min="0" max="120" class="lyrform-in" style="width:140px">
+   <label class="l">Size: <span id="ltSizeV">100</span>%</label><input type="range" id="ltSize" min="60" max="160" step="5" value="100">
+   <p class="kbd" style="margin-top:12px">It slides in over whatever is on the Output screen: scripture, lyrics, slides, a video or a blank screen.</p>
+   <h2 style="margin:16px 0 6px;font-size:13px;color:var(--mut)">Scripture and lyrics as a lower third</h2>
+   <p class="kbd">Used when <i>Scripture shows as</i> or <i>Lyrics show as</i> is set to Lower third. The live panel on the right shows the result.</p>
+   <div class="row" style="margin-top:6px;align-items:center"><span class="kbd" style="flex:0 0 96px">Position</span><div class="seg" id="lwPos"><button data-v="bottom">Bottom</button><button data-v="top">Top</button></div></div>
+   <label class="l">Distance from the edge: <span id="lwEV">4</span></label><input type="range" id="lwE" min="0" max="15" step="1" value="4">
+   <label class="l">Height of the bar: <span id="lwHV">20</span>% of the screen</label><input type="range" id="lwH" min="10" max="45" step="1" value="20">
+   <label class="l">How solid the bar is: <span id="lwOV">86</span>% (lower lets more of the picture show through)</label><input type="range" id="lwO" min="0" max="100" step="2" value="86">
+   <h2 style="margin:16px 0 6px;font-size:13px;color:var(--mut)">Scrolling text look</h2>
+   <div class="row" style="margin-top:6px;align-items:center"><span class="kbd" style="flex:0 0 96px">Position</span><div class="seg" id="tkPos"><button data-v="bottom">Bottom</button><button data-v="top">Top</button></div></div>
+   <label class="l">Speed: <span id="tkSpV">5</span> (1 slow, 10 fast)</label><input type="range" id="tkSp" min="1" max="10" step="1" value="5">
+   <label class="l">Size: <span id="tkSzV">100</span>%</label><input type="range" id="tkSz" min="60" max="160" step="5" value="100">
+   <div class="two"><div><label class="l">Text colour</label><input type="color" id="tkCol" style="width:100%;height:36px;border-radius:9px;border:1px solid var(--line);background:var(--panel2)"></div>
+   <div><label class="l">Bar colour</label><input type="color" id="tkBg" style="width:100%;height:36px;border-radius:9px;border:1px solid var(--line);background:var(--panel2)"></div></div>
+   <label class="l">How solid the bar is: <span id="tkOpV">90</span>%</label><input type="range" id="tkOp" min="0" max="100" step="2" value="90">
+   <h2 style="margin:14px 0 6px;font-size:13px;color:var(--mut)">For your livestream</h2>
+   <p class="kbd">In OBS (or similar), add a <b>Browser source</b> with this address. It is see-through and shows only the lower third, so it sits over your camera picture.</p>
+   <div class="row"><input type="text" id="ltUrl" class="lyrform-in" style="flex:1;min-width:0" readonly><button class="btn sm" id="ltCopy">Copy</button></div>
+
+</div><div id="set-thm" class="hide">
  <p class="kbd" style="margin:6px 0">Design how scripture looks on the Output screen. Pick a theme on the left, change it on the right and watch the preview. (When scripture goes to ProPresenter, ProPresenter&rsquo;s own message design is used instead.)</p>
  <div style="display:grid;grid-template-columns:230px 1fr;gap:14px"><div><div class="plist" id="thList" style="max-height:52vh;overflow:auto"></div><div class="row" style="margin-top:8px"><button class="btn sm" id="thNew">+ New theme</button></div></div>
   <div><div class="thprev" id="thPrev"><div id="thDim"></div><div id="thBox"><div id="thTxt" style="width:100%">For God so loved the world, that He gave His only begotten Son, that whoever believes in Him should not perish but have everlasting life.</div></div><div id="thRef">John 3:16</div></div>
@@ -5940,31 +6025,8 @@ dialog::backdrop{background:rgba(6,7,9,.66);backdrop-filter:blur(2px)}
    <div id="tkList" style="margin-top:10px"></div>
  </div></section></div>
  <div class="col"><section class="panel grow"><div class="ph"><h2>How it looks</h2></div><div class="pb">
-   <div class="ltprev" id="ltPrevBox"><div id="ltPrev" class="ltroot on"></div></div>
-   <div class="two" style="margin-top:10px"><div><label class="l">Style</label><select id="ltStyle" class="sel"><option value="bar">Dark bar with a colour edge</option><option value="box">Solid colour box</option><option value="clean">Plain text with an underline</option></select></div>
-   <div><label class="l">Colour</label><input type="color" id="ltAcc" style="width:100%;height:36px;border-radius:9px;border:1px solid var(--line);background:var(--panel2)"></div></div>
-   <div class="two"><div><label class="l">Side</label><select id="ltPos" class="sel"><option value="left">Left</option><option value="center">Centre</option><option value="right">Right</option></select></div>
-   <div><label class="l">Top or bottom</label><select id="ltV" class="sel"><option value="bottom">Bottom of the screen</option><option value="top">Top of the screen</option></select></div></div>
-   <label class="l">Distance from the edge: <span id="ltEdgeV">7</span></label><input type="range" id="ltEdge" min="0" max="25" step="1" value="7">
-   <label class="l">Hide by itself after (seconds, 0 = stay until I hide it)</label><input type="number" id="ltHold" min="0" max="120" class="lyrform-in" style="width:140px">
-   <label class="l">Size: <span id="ltSizeV">100</span>%</label><input type="range" id="ltSize" min="60" max="160" step="5" value="100">
-   <p class="kbd" style="margin-top:12px">It slides in over whatever is on the Output screen: scripture, lyrics, slides, a video or a blank screen.</p>
-   <h2 style="margin:16px 0 6px;font-size:13px;color:var(--mut)">Scripture and lyrics as a lower third</h2>
-   <p class="kbd">Used when <i>Scripture shows as</i> or <i>Lyrics show as</i> is set to Lower third. The live panel on the right shows the result.</p>
-   <div class="row" style="margin-top:6px;align-items:center"><span class="kbd" style="flex:0 0 96px">Position</span><div class="seg" id="lwPos"><button data-v="bottom">Bottom</button><button data-v="top">Top</button></div></div>
-   <label class="l">Distance from the edge: <span id="lwEV">4</span></label><input type="range" id="lwE" min="0" max="15" step="1" value="4">
-   <label class="l">Height of the bar: <span id="lwHV">20</span>% of the screen</label><input type="range" id="lwH" min="10" max="45" step="1" value="20">
-   <label class="l">How solid the bar is: <span id="lwOV">86</span>% (lower lets more of the picture show through)</label><input type="range" id="lwO" min="0" max="100" step="2" value="86">
-   <h2 style="margin:16px 0 6px;font-size:13px;color:var(--mut)">Scrolling text look</h2>
-   <div class="row" style="margin-top:6px;align-items:center"><span class="kbd" style="flex:0 0 96px">Position</span><div class="seg" id="tkPos"><button data-v="bottom">Bottom</button><button data-v="top">Top</button></div></div>
-   <label class="l">Speed: <span id="tkSpV">5</span> (1 slow, 10 fast)</label><input type="range" id="tkSp" min="1" max="10" step="1" value="5">
-   <label class="l">Size: <span id="tkSzV">100</span>%</label><input type="range" id="tkSz" min="60" max="160" step="5" value="100">
-   <div class="two"><div><label class="l">Text colour</label><input type="color" id="tkCol" style="width:100%;height:36px;border-radius:9px;border:1px solid var(--line);background:var(--panel2)"></div>
-   <div><label class="l">Bar colour</label><input type="color" id="tkBg" style="width:100%;height:36px;border-radius:9px;border:1px solid var(--line);background:var(--panel2)"></div></div>
-   <label class="l">How solid the bar is: <span id="tkOpV">90</span>%</label><input type="range" id="tkOp" min="0" max="100" step="2" value="90">
-   <h2 style="margin:14px 0 6px;font-size:13px;color:var(--mut)">For your livestream</h2>
-   <p class="kbd">In OBS (or similar), add a <b>Browser source</b> with this address. It is see-through and shows only the lower third, so it sits over your camera picture.</p>
-   <div class="row"><input type="text" id="ltUrl" class="lyrform-in" style="flex:1;min-width:0" readonly><button class="btn sm" id="ltCopy">Copy</button></div>
+   <p class="kbd" style="margin:0 0 8px">Style, colour, position, size and the scrolling-text look are in Settings, with a live preview.</p>
+   <div class="row" style="margin-top:12px"><button class="btn sm" id="ltOpenSet">Change how it looks (Settings)&hellip;</button></div>
  </div></section></div></div></div>
 <div class="view hide" id="v-sm"><div class="cols2 smw">
  <div class="col"><section class="panel grow"><div class="ph"><h2>Listen</h2><span id="smStat" class="kbd"></span></div><div class="pb">
@@ -5984,29 +6046,8 @@ dialog::backdrop{background:rgba(6,7,9,.66);backdrop-filter:blur(2px)}
    <div id="hrList"></div>
    <div class="row" style="margin-top:14px"><button class="btn sm" id="smClear">Clear everything (clean slate)</button></div>
    <p id="smErr" class="msg" style="margin-top:10px"></p>
-   <details id="smSetup" style="margin-top:14px"><summary style="cursor:pointer;font-weight:700">Setup</summary>
-    <div style="display:grid;gap:8px;margin-top:10px">
-     <div class="row"><button class="btn sm" id="smFind">Find them for me</button><button class="btn sm" id="smCheck">Check</button><span id="smFinding" class="kbd"></span></div>
-     <div><label class="l">Whisper program (whisper-cli.exe)</label><input type="text" id="sfW" class="lyrform-in" style="width:100%" list="smWL" placeholder="C:\whisper.cpp\build\bin\Release\whisper-cli.exe"><datalist id="smWL"></datalist></div>
-     <div><label class="l">Whisper model file (ggml-*.bin)</label><input type="text" id="sfM" class="lyrform-in" style="width:100%" list="smML" placeholder="C:\whisper.cpp\models\ggml-small.en.bin"><datalist id="smML"></datalist><p class="kbd" id="smTip" style="margin-top:4px"></p></div>
-     <div><label class="l">Model for recordings (optional, can be bigger and slower)</label><input type="text" id="sfMR" class="lyrform-in" style="width:100%" list="smML" placeholder="C:\whisper.cpp\models\ggml-large-v3-turbo.bin"></div>
-     <div><label class="l">Words to help it spell right (names, places, church terms)</label><textarea id="sfV" rows="3" class="lyrform-in" style="width:100%" placeholder="Pastor Adeyemi, Lagos, Bethel, Hallelujah, Deuteronomy"></textarea></div>
-     <div><label class="l">How quickly words appear</label><select id="sfSpeed" class="sel"><option value="fast">Fast: 3 to 8 seconds (best for scripture)</option><option value="balanced">Balanced: 6 to 15 seconds</option><option value="careful">Careful: 10 to 25 seconds (most accurate)</option></select>
-     <p class="kbd" id="smLag" style="margin:4px 0 0"></p></div>
-     <div><label class="l">ffmpeg (only needed for recordings)</label><input type="text" id="sfF" class="lyrform-in" style="width:100%" list="smFL" placeholder="C:\ffmpeg\bin\ffmpeg.exe"><datalist id="smFL"></datalist></div>
-     <div class="two"><div><label class="l">Language</label><input type="text" id="sfL" class="lyrform-in" style="width:100%" list="smLL"><datalist id="smLL"><option value="en"><option value="auto"><option value="es"><option value="fr"><option value="pt"><option value="de"></datalist></div>
-      <div><label class="l">Processor threads</label><input type="number" id="sfT" class="lyrform-in" style="width:100%" min="1" max="32"></div></div>
-     <label class="l" style="color:var(--ink)"><input type="checkbox" id="sfAI"> Use AI to flag quotes and write the notes</label>
-     <div><label class="l">Write notes with</label><select id="sfProv" class="sel"><option value="claude">Claude (paid key)</option><option value="gemini">Gemini (free key)</option><option value="ollama">Ollama (free, on this computer)</option></select></div>
-     <div id="pvClaude" class="two"><div><label class="l">Claude key <span id="sfKeyS" class="kbd"></span></label><input type="password" id="sfK" class="lyrform-in" style="width:100%" autocomplete="off" placeholder="paste to set"></div>
-      <div><label class="l">Claude model</label><input type="text" id="sfC" class="lyrform-in" style="width:100%"></div></div>
-     <div id="pvGemini" class="two hide"><div><label class="l">Gemini key <span id="sfGKeyS" class="kbd"></span></label><input type="password" id="sfGK" class="lyrform-in" style="width:100%" autocomplete="off" placeholder="paste to set"></div>
-      <div><label class="l">Gemini model</label><input type="text" id="sfGM" class="lyrform-in" style="width:100%"></div></div>
-     <div id="pvOllama" class="two hide"><div><label class="l">Ollama model</label><input type="text" id="sfOM" class="lyrform-in" style="width:100%" placeholder="llama3.2:3b"></div>
-      <div><label class="l">Ollama address</label><input type="text" id="sfOU" class="lyrform-in" style="width:100%" placeholder="http://127.0.0.1:11434"></div></div>
-     <p class="kbd" id="pvHelp"></p>
-     <div id="smCheckOut" class="kbd"></div>
-    </div></details>
+   <div class="row" style="margin-top:14px"><button class="btn sm" id="smOpenSet">Sermon setup (Settings)&hellip;</button></div>
+   <p class="kbd" id="smLag" style="margin:4px 0 0"></p>
  </div></section></div>
  <div class="col"><section class="panel grow"><div class="ph"><h2>The message</h2><div class="seg" id="smTabs"><button data-p="flag" class="on">&#11088; Flagged</button><button data-p="trans">Transcript</button><button data-p="notes">Notes</button></div></div><div class="pb smpb">
    <div id="smFlag"></div><div id="smTrans" class="hide"></div><div id="smNotes" class="hide"></div>
@@ -6144,12 +6185,14 @@ function drawVersions(S){
   box.innerHTML=v.length?v.map(x=>`<div class="pi" style="cursor:default"><span class="grow"><b style="min-width:0;color:var(--ink)">${esc(x.abbr)}</b> <small>${esc(x.name)} \u00b7 ${x.verses.toLocaleString()} verses</small>${x.id===S.bible.active?' <small style="color:var(--ok)">\u25cf in use</small>':''}</span>${x.id!==S.bible.active?`<button class="btn sm" data-use="${esc(x.id)}">Use</button>`:''}<button class="btn sm" data-del="${esc(x.id)}">Remove</button></div>`).join(''):'<div class="empty" style="padding:10px">No Bible loaded yet.</div>';
   $$('#s-versions [data-use]').forEach(b=>b.onclick=()=>api('/api/bible/set',{active:b.dataset.use}));
   $$('#s-versions [data-del]').forEach(b=>b.onclick=()=>{if(confirm('Remove this Bible version from the app?'))api('/api/bible/remove',{id:b.dataset.del});});}
-$('#setbtn').onclick=()=>{const s=ST.settings;$('#s-theme').innerHTML=allThemes().map(t=>`<option value="${t.id}">${esc(t.name)}</option>`).join('');$('#s-theme').value=s.theme;delete $('#s-theme').dataset.t;$('#s-font').value=s.font;$('#s-align').value=s.align;$('#s-maxch').value=s.maxch;$('#s-ltmax').value=s.lt_maxch||200;$('#s-vnums').checked=s.vnums;$('#s-showver').checked=s.show_version!==false;drawVersions(ST);setTab('gen');$('#setd').showModal();};
+$('#setbtn').onclick=()=>{const s=ST.settings;$('#s-theme').innerHTML=allThemes().map(t=>`<option value="${t.id}">${esc(t.name)}</option>`).join('');$('#s-theme').value=s.theme;delete $('#s-theme').dataset.t;$('#s-font').value=s.font;$('#s-align').value=s.align;$('#s-maxch').value=s.maxch;$('#s-ltmax').value=s.lt_maxch||200;$('#s-vnums').checked=s.vnums;$('#s-showver').checked=s.show_version!==false;$('#s-splash').checked=s.splash!==false;drawVersions(ST);setTab('gen');$('#setd').showModal();};
 $('#s-close').onclick=()=>$('#setd').close();
-function setTab(t){$$('#setTabs button').forEach(b=>b.classList.toggle('on',b.dataset.s===t));$('#set-gen').classList.toggle('hide',t!=='gen');$('#set-str').classList.toggle('hide',t!=='str');$('#set-bib').classList.toggle('hide',t!=='bib');$('#set-thm').classList.toggle('hide',t!=='thm');$('#setd').style.maxWidth=t==='thm'?'1040px':'';$('#setd').style.height=t==='thm'?'min(860px,94vh)':'';if(t==='thm')thPick(ST.settings.theme);}
+function openSet(t){$('#setbtn').click();setTab(t);}
+$('#smOpenSet').onclick=()=>openSet('sm');$('#ltOpenSet').onclick=()=>openSet('lt');
+function setTab(t){$$('#setTabs button').forEach(b=>b.classList.toggle('on',b.dataset.s===t));$('#set-gen').classList.toggle('hide',t!=='gen');$('#set-str').classList.toggle('hide',t!=='str');$('#set-bib').classList.toggle('hide',t!=='bib');$('#set-thm').classList.toggle('hide',t!=='thm');$('#set-lt').classList.toggle('hide',t!=='lt');$('#set-sm').classList.toggle('hide',t!=='sm');$('#setd').style.maxWidth=t==='thm'?'1040px':'';$('#setd').style.height=t==='thm'?'min(860px,94vh)':'';if(t==='thm')thPick(ST.settings.theme);if(t==='sm')smLoad();if(t==='lt')setTimeout(ltPrev,80);}
 $$('#setTabs button').forEach(b=>b.onclick=()=>setTab(b.dataset.s));
 $('#s-theme').onchange=()=>{$('#s-theme').dataset.t='1';};
-$('#s-save').onclick=async()=>{const th=$('#s-theme');const pl={font:$('#s-font').value,align:$('#s-align').value,maxch:+$('#s-maxch').value||520,lt_maxch:+$('#s-ltmax').value||200,vnums:$('#s-vnums').checked,show_version:$('#s-showver').checked};if(th.dataset.t==='1'&&th.value)pl.theme=th.value;await api('/api/settings',pl);$('#setd').close();};
+$('#s-save').onclick=async()=>{const th=$('#s-theme');const pl={font:$('#s-font').value,align:$('#s-align').value,maxch:+$('#s-maxch').value||520,lt_maxch:+$('#s-ltmax').value||200,vnums:$('#s-vnums').checked,show_version:$('#s-showver').checked,splash:$('#s-splash').checked};if(th.dataset.t==='1'&&th.value)pl.theme=th.value;await api('/api/settings',pl);$('#setd').close();};
 $('#remotebtn').onclick=()=>{drawLan();$('#remd').showModal();};$('#remclose').onclick=()=>$('#remd').close();
 $('#lanon').onclick=()=>api('/api/lan',{on:true});$('#lanoff').onclick=()=>api('/api/lan',{on:false});
 function drawLan(){if(!ST)return;const l=ST.lan;$('#lanurl').innerHTML=l.on?('<b>Open this on the phone:</b><br>'+esc(l.url)):'Currently off.';$('#lanon').disabled=l.on;$('#lanoff').disabled=!l.on;}
@@ -6379,7 +6422,7 @@ function smTrans(d){const box=$('#smTrans'),near=box.scrollHeight-box.scrollTop-
   box.innerHTML=(d.segs.length?'<div class="row" style="margin-bottom:8px"><button class="btn sm" id="smDl">Download transcript</button><span class="kbd">Select any words to send them to the screen.</span></div>':'')+(d.segs.length?d.segs.map(sg=>{let t=esc(sg.text);qs.forEach(q=>{const e=esc(q),i=t.toLowerCase().indexOf(e.toLowerCase());if(i>=0)t=t.slice(0,i)+'<mark>'+t.slice(i,i+e.length)+'</mark>'+t.slice(i+e.length);});return `<p class="tseg"><span class="ts">${smFmt(sg.t)}</span>${t}</p>`;}).join(''):'<div class="empty" style="padding:14px">Nothing transcribed yet.</div>');
   if(near)box.scrollTop=box.scrollHeight;const dl=$('#smDl');if(dl)dl.onclick=()=>smDown(d.segs.map(x=>'['+smFmt(x.t)+'] '+x.text).join('\n\n'),'sermon-transcript.txt');}
 function smNotes(d){const a=d.a,box=$('#smNotes');
-  box.innerHTML=(d.ai_on?'':'<p class="kbd">Choose Claude, Gemini or Ollama under Setup to get a written summary and the points as they are made. Until then the Flagged tab uses simple checks and <b>Make the final note</b> gives a plain outline.</p>')+
+  box.innerHTML=(d.ai_on?'':'<p class="kbd">Choose Claude, Gemini or Ollama in Settings, Sermon tab, to get a written summary and the points as they are made. Until then the Flagged tab uses simple checks and <b>Make the final note</b> gives a plain outline.</p>')+
    (a.summary?`<h3 style="margin:6px 0">Summary so far</h3><p style="line-height:1.5">${esc(a.summary)}</p>`:'')+(a.points.length?`<h3 style="margin:10px 0 0">Points</h3><ol>${a.points.map(p=>`<li>${esc(p)}</li>`).join('')}</ol>`:'')+
    `<div class="row"><button class="btn pri sm" id="smNote" ${d.noting||!d.segs.length?'disabled':''}>${d.noting?'Writing the note\u2026':'Make the final note'}</button>${d.note?'<button class="btn sm" id="smNoteCopy">Copy</button><button class="btn sm" id="smNoteDl">Download</button>':''}</div>`+(d.note?`<div class="nbox">${esc(d.note)}</div>`:'');
   const n=$('#smNote');if(n)n.onclick=async()=>{const r=await api('/api/sermon/note',{});if(!r.ok)$('#smErr').textContent=r.error;};
