@@ -14,6 +14,7 @@ You load a Bible file once (for example the free KJV from github.com/scrollmappe
 """
 import array
 import contextlib
+import difflib
 import glob
 import hashlib
 import queue
@@ -44,7 +45,7 @@ import urllib.error
 import urllib.request
 from urllib.parse import parse_qs, quote, urlparse
 
-APP_VERSION = "1.3.0"
+APP_VERSION = "1.3.5"
 _DATA_ROOT = os.environ.get("APPDATA") or os.path.join(os.path.expanduser("~"), ".config")
 APP_DIR = os.path.join(_DATA_ROOT, "Sunday Control")
 _OLD_DIR = os.path.join(_DATA_ROOT, "CHOP Generator", "Sunday Control")      # where earlier versions kept their files
@@ -2789,6 +2790,9 @@ def _prev_tail():
         return SERMON["segs"][-1]["text"][-220:] if SERMON["segs"] else ""
 
 
+_BOOK_HINT = "Romans, Ephesians, Philippians, Colossians, Galatians, Corinthians, Thessalonians, Deuteronomy, Leviticus, Habakkuk, Zechariah, Ecclesiastes, Hebrews."
+
+
 def _whisper_text(wav, prev="", model=None, quick=False):
     if not (SC["whisper"] and os.path.isfile(SC["whisper"])):
         raise ValueError("The whisper program was not found. Check the paths under Setup.")
@@ -2796,7 +2800,7 @@ def _whisper_text(wav, prev="", model=None, quick=False):
     if not (model and os.path.isfile(model)):
         raise ValueError("The whisper model file was not found. Check the paths under Setup.")
     cmd = [SC["whisper"], "-m", model, "-f", wav, "-l", (SC["lang"] or "en"), "-nt", "-np", "-t", str(int(SC["threads"] or 4))]
-    prompt = " ".join(x for x in (SC.get("vocab", ""), prev) if x).strip()[-(260 if quick else 700):]
+    prompt = " ".join(x for x in (SC.get("vocab", ""), _BOOK_HINT, prev[-220:]) if x).strip()[-(430 if quick else 700):]
     extra = (["--prompt", prompt] if prompt else []) + ["-bs", "1" if quick else "5"]            # context + beam search = fewer wrong words
     try:
         r = subprocess.run(cmd + extra, capture_output=True, timeout=900, creationflags=CNW)
@@ -2939,6 +2943,7 @@ for _k, _b in (("psalms", "Psalm"), ("song of songs", "Song of Solomon"), ("song
     if _bb:
         _SPOKEN_BOOKS[_k] = (_bb[0], _bb[1])
 _AMBIG = {"Job", "Mark", "Acts", "Amos", "James", "John", "Luke", "Ruth", "Jude", "Numbers", "Judges", "Joel", "Titus", "Esther", "Daniel", "Matthew", "Kings", "Samuel", "Peter", "Timothy", "Hebrews", "Philemon"}
+_FUZZ_BOOKS = [k for k in _SPOKEN_BOOKS if " " not in k and len(k) >= 6]
 _STRONG = {"turn", "turning", "open", "opened", "flip", "look", "looking", "go", "find", "read", "reading", "bible", "scripture", "passage", "text"}
 _WEAK = {"in", "from", "to", "book", "gospel", "letter", "epistle", "at"}
 
@@ -2991,10 +2996,41 @@ def _speech_tokens(text):
     return tk
 
 
+_ACCENT = {"tree": "three", "tirty": "thirty", "dirty": "thirty", "tirteen": "thirteen", "tirtin": "thirteen", "fiften": "fifteen", "sixten": "sixteen",
+           "sixtin": "sixteen", "seventin": "seventeen", "eighten": "eighteen", "ninten": "nineteen", "fordy": "forty", "fotty": "forty", "fifti": "fifty",
+           "sixti": "sixty", "sevinti": "seventy", "eighti": "eighty", "ninety": "ninety", "wan": "one", "tuenty": "twenty", "twenti": "twenty", "twinty": "twenty",
+           "sebin": "seven", "sevin": "seven", "nain": "nine", "tin": "ten", "elevin": "eleven", "twelf": "twelve"}
+
+
+def _accent_fix(text):
+    """Numbers spoken with a strong accent often come out spelt as they sound ("tree", "tirty"). Only touched right after a Bible book name."""
+    ws = re.findall(r"\S+", text)
+    out, left = [], 0
+    for w in ws:
+        lw = re.sub(r"[^a-z']", "", w.lower()).replace("'", "")
+        if lw in _SPOKEN_BOOKS or lw in ("chapter", "verse", "verses"):
+            left = 7
+        elif left:
+            left -= 1
+            if lw in _ACCENT:
+                w = _ACCENT[lw] + re.sub(r"^[A-Za-z']+", "", w)
+        out.append(w)
+    return " ".join(out)
+
+
 def spoken_refs(text):
     """Find Bible references a speaker calls out: 'John 3:16', 'John three sixteen', 'turn to Psalm 23', 'first Corinthians 13 verses 4 to 7'.
     Returns [(book, ranges, strong)]: strong=True when the verse was given or the speaker clearly said to turn to it."""
-    tk = _speech_tokens(text)
+    tk = _speech_tokens(_accent_fix(text))
+    for i, t in enumerate(tk):                                       # a book name Whisper spelt a little wrong: "Roman's 8", "Philipians 4"
+        if t[0] == "w" and i + 1 < len(tk) and tk[i + 1][0] == "n" and t[1] not in _SPOKEN_BOOKS:
+            w = t[1].replace("'", "")
+            if w in _SPOKEN_BOOKS:
+                tk[i] = ("w", w)
+            elif len(w) >= 6:
+                m = difflib.get_close_matches(w, _FUZZ_BOOKS, n=1, cutoff=0.84)
+                if m:
+                    tk[i] = ("w", m[0])
     out, n = [], len(tk)
     i = 0
     while i < n:
