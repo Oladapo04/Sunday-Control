@@ -8,6 +8,7 @@
 - New: a **How quickly words appear** choice in the Sermon tab's Setup. *Fast* (the new default) sends a piece every 3 to 8 seconds and reads it with a quicker Whisper setting, so spoken scripture reaches the screen sooner. *Balanced* and *Careful* keep the longer pieces for more accurate notes. The app also tells you when the computer is not keeping up.
 - Improved: fewer wrong words. Whisper is now given the hard-to-spell Bible book names (Philippians, Habakkuk...) as a hint, and a book name it spells a little wrong ("Roman's 8", "Philipians 4") is still understood when a scripture is called.
 - Improved: scripture numbers said with a strong accent and spelt as they sound ("John tree sixteen", "Romans eight tirty") are understood when a scripture is called.
+- New: choose who writes the sermon notes (Sermon tab, Setup): **Claude**, **Gemini** (free key from Google AI Studio) or **Ollama** (free, runs on your own computer). Ollama waits until you press Stop, then reads the sermon in small sections so it does not slow down listening. The Check button tests the connection. The Setup panel no longer runs past the edge of the column.
 - New: **Scrolling text**. A line of text that scrolls across the top or bottom of the Output screen (Lower thirds tab). Save messages, choose speed, size, colours and how solid the bar is. It also appears in the OBS lower-thirds-only source.
 - New: the date now shows next to the time at the top of the app.
 - New: *Distance from the edge* for the name lower third and for the scripture and lyrics bar.

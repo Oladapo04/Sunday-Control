@@ -2655,7 +2655,8 @@ SERM_PATH = os.path.join(APP_DIR, "sermon.json")
 SESS_PATH = os.path.join(APP_DIR, "sermon_session.json")
 SERM_TMP = os.path.join(APP_DIR, "sermon_tmp")
 CNW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-SC = {"whisper": "", "model": "", "ffmpeg": "", "lang": "en", "threads": 4, "apikey": "", "claude": "claude-sonnet-5-5", "use_ai": True, "vocab": "", "careful": True, "speed": "fast", "model_rec": ""}
+SC = {"whisper": "", "model": "", "ffmpeg": "", "lang": "en", "threads": 4, "apikey": "", "claude": "claude-sonnet-5-5", "use_ai": True, "vocab": "", "careful": True, "speed": "fast", "model_rec": "",
+      "ai": "claude", "gkey": "", "gmodel": "gemini-flash-latest", "ourl": "http://127.0.0.1:11434", "omodel": "llama3.2:3b"}
 _sc = _read(SERM_PATH, {})
 if isinstance(_sc, dict):
     SC.update({k: v for k, v in _sc.items() if k in SC})
@@ -3327,54 +3328,119 @@ NOTE_SYS = ("Write clean, well-formatted sermon notes in Markdown from this tran
             "Finish with a short summary and application. Do not invent anything the speaker did not say. The transcript is speech-to-text and may have small errors.")
 
 
-def claude_call(system, user, max_tokens):
-    base = os.environ.get("SUNDAY_API_BASE", "https://api.anthropic.com").rstrip("/")
-    body = json.dumps({"model": SC["claude"] or "claude-sonnet-5-5", "max_tokens": max_tokens, "system": system,
-                       "messages": [{"role": "user", "content": user}]}).encode()
-    rq = urllib.request.Request(base + "/v1/messages", data=body, method="POST",
-                                headers={"x-api-key": SC["apikey"], "anthropic-version": "2023-06-01", "content-type": "application/json"})
+AI_NAME = {"claude": "Claude", "gemini": "Gemini", "ollama": "Ollama"}
+
+
+def _ai_name():
+    return AI_NAME.get(SC.get("ai"), "Claude")
+
+
+def _http_json(url, headers, body, timeout, who):
+    rq = urllib.request.Request(url, data=json.dumps(body).encode(), method="POST", headers=dict(headers, **{"content-type": "application/json"}))
     try:
-        with urllib.request.urlopen(rq, timeout=90) as r:
-            d = json.loads(r.read())
+        with urllib.request.urlopen(rq, timeout=timeout) as r:
+            return json.loads(r.read())
     except urllib.error.HTTPError as e:
         detail = ""
         with contextlib.suppress(Exception):
-            detail = json.loads(e.read()).get("error", {}).get("message", "")
-        raise ValueError(f"Claude answered {e.code}" + (": " + detail[:160] if detail else ""))
+            j = json.loads(e.read())
+            err = j.get("error", {})
+            detail = err.get("message", "") if isinstance(err, dict) else str(err)
+        if who == "Gemini" and e.code == 429:
+            raise ValueError("Gemini's free limit was reached for now. Wait a minute and try again.")
+        if who == "Gemini" and e.code in (400, 403) and "key" in detail.lower():
+            raise ValueError("Gemini did not accept the key. Check that you pasted it all.")
+        if who == "Ollama" and e.code == 404:
+            raise ValueError(f"Ollama does not have the model '{SC['omodel']}'. In a Command Prompt run:  ollama pull {SC['omodel']}")
+        raise ValueError(f"{who} answered {e.code}" + (": " + detail[:160] if detail else ""))
     except (OSError, ValueError) as e:
-        raise ValueError("Could not reach Claude: " + str(e)[:120])
+        if who == "Ollama":
+            raise ValueError("Could not reach Ollama. Open the Ollama app (or run 'ollama serve') and try again.")
+        raise ValueError(f"Could not reach {who}: " + str(e)[:120])
+
+
+def claude_call(system, user, max_tokens):
+    base = os.environ.get("SUNDAY_API_BASE", "https://api.anthropic.com").rstrip("/")
+    d = _http_json(base + "/v1/messages", {"x-api-key": SC["apikey"], "anthropic-version": "2023-06-01"},
+                   {"model": SC["claude"] or "claude-sonnet-5-5", "max_tokens": max_tokens, "system": system,
+                    "messages": [{"role": "user", "content": user}]}, 90, "Claude")
     return "".join(b.get("text", "") for b in d.get("content", []) if b.get("type") == "text")
+
+
+def gemini_call(system, user, max_tokens, as_json):
+    base = os.environ.get("SUNDAY_GEMINI_BASE", "https://generativelanguage.googleapis.com").rstrip("/")
+    cfg = {"maxOutputTokens": max_tokens * 2 + 1500, "temperature": 0.3}
+    if as_json:
+        cfg["responseMimeType"] = "application/json"
+    d = _http_json(f"{base}/v1beta/models/{SC['gmodel'] or 'gemini-flash-latest'}:generateContent", {"x-goog-api-key": SC["gkey"]},
+                   {"systemInstruction": {"parts": [{"text": system}]}, "contents": [{"role": "user", "parts": [{"text": user}]}], "generationConfig": cfg}, 120, "Gemini")
+    c = (d.get("candidates") or [{}])[0]
+    t = "".join(x.get("text", "") for x in (c.get("content") or {}).get("parts", []))
+    if not t:
+        raise ValueError("Gemini sent nothing back" + (" (" + str(c.get("finishReason")) + ")" if c.get("finishReason") else "") + ".")
+    return t
+
+
+def ollama_call(system, user, max_tokens, as_json):
+    base = (SC["ourl"] or "http://127.0.0.1:11434").rstrip("/")
+    body = {"model": SC["omodel"], "stream": False, "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
+            "options": {"num_ctx": 6144, "temperature": 0.2, "num_predict": max_tokens}}
+    if as_json:
+        body["format"] = "json"
+    d = _http_json(base + "/api/chat", {}, body, 1500, "Ollama")
+    return (d.get("message") or {}).get("content", "")
+
+
+def llm_call(system, user, max_tokens, as_json=False):
+    p = SC.get("ai", "claude")
+    if p == "gemini":
+        return gemini_call(system, user, max_tokens, as_json)
+    if p == "ollama":
+        return ollama_call(system, user, max_tokens, as_json)
+    return claude_call(system, user, max_tokens)
 
 
 def _json_from(t):
     t = t.strip()
     a, b = t.find("{"), t.rfind("}")
     if a < 0 or b < a:
-        raise ValueError("Claude's answer was not in the expected shape.")
+        raise ValueError(_ai_name() + "'s answer was not in the expected shape.")
     return json.loads(t[a:b + 1])
 
 
 def ai_ready():
-    return bool(SC["use_ai"] and SC["apikey"])
+    p = SC.get("ai", "claude")
+    have = SC["apikey"] if p == "claude" else SC["gkey"] if p == "gemini" else (SC["omodel"] and SC["ourl"])
+    return bool(SC["use_ai"] and have)
 
 
 def ai_maybe(force):
     with LOCK:
         if not ai_ready() or SERMON["ai_busy"]:
             return
-        words = len(_full_text().split())
+        local = SC.get("ai") == "ollama"
+        if local and (SERMON["mic"] or not SQ.empty()):
+            return                                   # Ollama waits until listening has stopped, so Whisper keeps all the computer
+        allw = _full_text().split()
+        words = len(allw)
         new = words - SERMON["aw"]
-        if new < (1 if force else 40) or (not force and time.time() - SERMON["ai_at"] < AI_GAP):
+        if new < (1 if force else 40) or (not force and not local and time.time() - SERMON["ai_at"] < AI_GAP):
             return
         SERMON["ai_busy"] = True
-        segs = SERMON["segs"]
-        tail, n = [], 0
-        for x in reversed(segs):                    # only the part Claude has not seen yet
-            tail.insert(0, x["text"])
-            n += len(x["text"].split())
-            if n >= new:
-                break
-        args = (" ".join(tail), dict(SERMON["ai"] or EMPTY_A), words)
+        if local:                                    # small sections, one after another
+            chunk = allw[SERMON["aw"]:SERMON["aw"] + 800]
+            words = SERMON["aw"] + len(chunk)
+            args = (" ".join(chunk), dict(SERMON["ai"] or EMPTY_A), words)
+            SERMON["status"] = f"Ollama is reading the sermon ({words} of {len(allw)} words)..."
+        else:
+            segs = SERMON["segs"]
+            tail, n = [], 0
+            for x in reversed(segs):                # only the part the AI has not seen yet
+                tail.insert(0, x["text"])
+                n += len(x["text"].split())
+                if n >= new:
+                    break
+            args = (" ".join(tail), dict(SERMON["ai"] or EMPTY_A), words)
         sbump()
     threading.Thread(target=_ai_worker, args=args, daemon=True).start()
 
@@ -3382,7 +3448,7 @@ def ai_maybe(force):
 def _ai_worker(new_text, prev, words):
     err, res = "", None
     try:
-        txt = claude_call(AI_SYS, "NOTES SO FAR:\n" + json.dumps(prev) + "\n\nNEW TRANSCRIPT:\n" + new_text, 2500)
+        txt = llm_call(AI_SYS, "NOTES SO FAR:\n" + json.dumps(prev) + "\n\nNEW TRANSCRIPT:\n" + new_text, 2500, True)
         d = _json_from(txt)
         with LOCK:
             full = _norm(_full_text())
@@ -3396,10 +3462,12 @@ def _ai_worker(new_text, prev, words):
     except ValueError as e:
         err = str(e)
     except Exception as e:                                                      # noqa: BLE001
-        err = "Claude's notes failed: " + str(e)[:100]
+        err = _ai_name() + "'s notes failed: " + str(e)[:100]
     with LOCK:
         SERMON["ai_busy"] = False
         SERMON["ai_at"] = time.time()
+        if str(SERMON["status"]).startswith("Ollama"):
+            SERMON["status"] = ""
         if res is not None:
             SERMON["ai"], SERMON["aw"], SERMON["aerr"] = res, words, ""
             _sess_save()
@@ -3429,9 +3497,24 @@ def _note_worker():
     err = ""
     note = ""
     try:
-        with LOCK:
-            full = _full_text()
-        note = claude_call(NOTE_SYS, full[-90000:], 4000).strip()
+        if SC.get("ai") == "ollama":                 # a small local model cannot read a whole sermon at once: write from the notes it made
+            for _ in range(40):
+                with LOCK:
+                    left = len(_full_text().split()) - SERMON["aw"]
+                if left < 40:
+                    break
+                ai_maybe(True)
+                time.sleep(1)
+                while SERMON["ai_busy"]:
+                    time.sleep(1)
+                if SERMON["aerr"]:
+                    raise ValueError(SERMON["aerr"])
+            a = _shown()
+            note = llm_call(NOTE_SYS, "These are the notes made from the sermon so far (JSON). Write the final notes from them.\n" + json.dumps(a), 1800).strip()
+        else:
+            with LOCK:
+                full = _full_text()
+            note = llm_call(NOTE_SYS, full[-90000:], 4000).strip()
     except ValueError as e:
         err = str(e)
     with LOCK:
@@ -3528,7 +3611,9 @@ def _find_worker():
 def api_sermon_get(req):
     a = _shown()
     cfg = {k: v for k, v in SC.items() if k != "apikey"}
+    cfg.pop("gkey", None)
     cfg["has_key"] = bool(SC["apikey"])
+    cfg["has_gkey"] = bool(SC["gkey"])
     return {"ok": True, "cfg": cfg, "segs": SERMON["segs"], "a": a, "aerr": SERMON["aerr"], "ai_busy": SERMON["ai_busy"], "note": SERMON["note"],
             "noting": SERMON["noting"], "status": SERMON["status"], "err": SERMON["err"], "mic": SERMON["mic"], "queue": SERMON["queue"], "lag": SERMON.get("lag"),
             "progress": SERMON["progress"], "found": SERMON["found"], "finding": SERMON["finding"], "check": SERMON["check"], "ai_on": ai_ready(),
@@ -3551,6 +3636,17 @@ def api_sermon_settings(req):
         SC["speed"] = req["speed"]
     if "vocab" in req:
         SC["vocab"] = re.sub(r"\s+", " ", str(req["vocab"] or "")).strip()[:600]
+    if req.get("ai") in ("claude", "gemini", "ollama"):
+        SC["ai"] = req["ai"]
+    if "gkey" in req and req["gkey"] is not None:
+        SC["gkey"] = str(req["gkey"]).strip()[:300]
+    if "gmodel" in req:
+        SC["gmodel"] = re.sub(r"[^A-Za-z0-9._:-]", "", str(req["gmodel"]))[:60] or "gemini-flash-latest"
+    if "omodel" in req:
+        SC["omodel"] = re.sub(r"[^A-Za-z0-9._:/-]", "", str(req["omodel"]))[:60] or "llama3.2:3b"
+    if "ourl" in req:
+        u = str(req["ourl"]).strip()
+        SC["ourl"] = u if re.fullmatch(r"https?://[\w.\-\[\]]+(:\d+)?/?", u) else "http://127.0.0.1:11434"
     if "apikey" in req and req["apikey"] is not None:
         SC["apikey"] = str(req["apikey"]).strip()[:300]
     if "threads" in req:
@@ -3587,10 +3683,15 @@ def api_sermon_check(req):
                 res.append({"label": label, "ok": False, "msg": "Could not run it: " + str(e)[:80]})
     m = SC["model"]
     res.append({"label": "Model file", "ok": bool(m and os.path.isfile(m)), "msg": (("%s, %d MB. " % (os.path.basename(m), os.path.getsize(m) // 1048576)) + _model_tip(m)) if m and os.path.isfile(m) else ("Not set yet." if not m else "No file at that path.")})
-    if SC["apikey"] and SC["use_ai"]:
-        res.append({"label": "Claude", "ok": True, "msg": "A key is saved. It is used for quote flagging and notes."})
+    if ai_ready():
+        nm = _ai_name()
+        try:
+            llm_call("Reply with the single word: ok", "Say ok.", 20)
+            res.append({"label": nm, "ok": True, "msg": "Connected. It is used for quote flagging and notes." + (" It reads the sermon after you press Stop." if SC.get("ai") == "ollama" else "")})
+        except ValueError as e:
+            res.append({"label": nm, "ok": False, "msg": str(e)})
     else:
-        res.append({"label": "Claude", "ok": True, "msg": "Not used. Quotes are flagged with simple checks only."})
+        res.append({"label": "Notes", "ok": True, "msg": "No AI chosen. Quotes are flagged with simple checks only."})
     SERMON["check"] = res
     sbump()
     return {"ok": True}
@@ -5507,6 +5608,7 @@ __LTCSS__
 .ltprev{position:relative;aspect-ratio:16/9;border-radius:12px;overflow:hidden;background:linear-gradient(135deg,#27324f,#101522 60%,#2b1d3d);border:1px solid var(--line)}.ltprev .ltroot{bottom:var(--lte,9%)}
 .cols2.ltw{grid-template-columns:minmax(340px,1fr) minmax(360px,1fr)}.ltstat{display:flex;align-items:center;gap:10px;padding:10px 12px;border-radius:11px;background:var(--panel2);border:1px solid var(--line);margin-bottom:10px}.ltstat.on{border-color:#ef5350}
 .hearbar{padding:8px 18px;background:linear-gradient(90deg,#173a2e,#1f5a46);color:#fff;font-size:13.5px;display:grid;gap:6px}.hearbar .hr{display:flex;align-items:center;gap:9px;flex-wrap:wrap}.hearbar .hr .grow{flex:1;min-width:220px}.hearbar .btn{border-color:rgba(255,255,255,.35)}.hearbar q{opacity:.8;font-style:italic}
+#smSetup>div{min-width:0}#smSetup div{min-width:0}#smSetup input,#smSetup select,#smSetup textarea{box-sizing:border-box;max-width:100%;min-width:0}
 .hrow{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:8px 10px;border:1px solid var(--line);border-radius:10px;background:var(--panel2);margin-bottom:6px}.hrow .grow{flex:1 1 100%;min-width:0;font-size:13px}.hrow q{font-style:italic}.hrow small{display:block;color:var(--mut)}
 .updbar{display:flex;align-items:center;gap:9px;flex-wrap:wrap;padding:9px 18px;background:linear-gradient(90deg,#1c3d73,#2a56a3);color:#fff;font-size:13.5px}.updbar .grow{flex:1;min-width:220px}.updbar .btn{border-color:rgba(255,255,255,.35)}.updbar a.sk{color:#cfe0ff;cursor:pointer;font-size:12.5px;text-decoration:underline}
 dialog::backdrop{background:rgba(0,0,0,.6)}dialog h2{margin:0 0 8px;font-size:17px}
@@ -5847,15 +5949,20 @@ dialog::backdrop{background:rgba(6,7,9,.66);backdrop-filter:blur(2px)}
      <div><label class="l">Whisper model file (ggml-*.bin)</label><input type="text" id="sfM" class="lyrform-in" style="width:100%" list="smML" placeholder="C:\whisper.cpp\models\ggml-small.en.bin"><datalist id="smML"></datalist><p class="kbd" id="smTip" style="margin-top:4px"></p></div>
      <div><label class="l">Model for recordings (optional, can be bigger and slower)</label><input type="text" id="sfMR" class="lyrform-in" style="width:100%" list="smML" placeholder="C:\whisper.cpp\models\ggml-large-v3-turbo.bin"></div>
      <div><label class="l">Words to help it spell right (names, places, church terms)</label><textarea id="sfV" rows="3" class="lyrform-in" style="width:100%" placeholder="Pastor Adeyemi, Lagos, Bethel, Hallelujah, Deuteronomy"></textarea></div>
-     <div><label class="l">How quickly words appear</label><select id="sfSpeed" class="sel"><option value="fast">Fast: every 3 to 8 seconds (best for scripture on screen)</option><option value="balanced">Balanced: every 6 to 15 seconds</option><option value="careful">Careful: every 10 to 25 seconds (most accurate notes)</option></select>
+     <div><label class="l">How quickly words appear</label><select id="sfSpeed" class="sel"><option value="fast">Fast: 3 to 8 seconds (best for scripture)</option><option value="balanced">Balanced: 6 to 15 seconds</option><option value="careful">Careful: 10 to 25 seconds (most accurate)</option></select>
      <p class="kbd" id="smLag" style="margin:4px 0 0"></p></div>
      <div><label class="l">ffmpeg (only needed for recordings)</label><input type="text" id="sfF" class="lyrform-in" style="width:100%" list="smFL" placeholder="C:\ffmpeg\bin\ffmpeg.exe"><datalist id="smFL"></datalist></div>
      <div class="two"><div><label class="l">Language</label><input type="text" id="sfL" class="lyrform-in" style="width:100%" list="smLL"><datalist id="smLL"><option value="en"><option value="auto"><option value="es"><option value="fr"><option value="pt"><option value="de"></datalist></div>
       <div><label class="l">Processor threads</label><input type="number" id="sfT" class="lyrform-in" style="width:100%" min="1" max="32"></div></div>
-     <label class="l" style="color:var(--ink)"><input type="checkbox" id="sfAI"> Use Claude to flag quotes and write the notes</label>
-     <div class="two"><div><label class="l">Claude key <span id="sfKeyS" class="kbd"></span></label><input type="password" id="sfK" class="lyrform-in" style="width:100%" autocomplete="off" placeholder="paste to set"></div>
+     <label class="l" style="color:var(--ink)"><input type="checkbox" id="sfAI"> Use AI to flag quotes and write the notes</label>
+     <div><label class="l">Write notes with</label><select id="sfProv" class="sel"><option value="claude">Claude (paid key)</option><option value="gemini">Gemini (free key)</option><option value="ollama">Ollama (free, on this computer)</option></select></div>
+     <div id="pvClaude" class="two"><div><label class="l">Claude key <span id="sfKeyS" class="kbd"></span></label><input type="password" id="sfK" class="lyrform-in" style="width:100%" autocomplete="off" placeholder="paste to set"></div>
       <div><label class="l">Claude model</label><input type="text" id="sfC" class="lyrform-in" style="width:100%"></div></div>
-     <p class="kbd">Without a key, quotes are flagged with simple checks on this computer only. The key is kept in a file on this computer and is only sent to Claude.</p>
+     <div id="pvGemini" class="two hide"><div><label class="l">Gemini key <span id="sfGKeyS" class="kbd"></span></label><input type="password" id="sfGK" class="lyrform-in" style="width:100%" autocomplete="off" placeholder="paste to set"></div>
+      <div><label class="l">Gemini model</label><input type="text" id="sfGM" class="lyrform-in" style="width:100%"></div></div>
+     <div id="pvOllama" class="two hide"><div><label class="l">Ollama model</label><input type="text" id="sfOM" class="lyrform-in" style="width:100%" placeholder="llama3.2:3b"></div>
+      <div><label class="l">Ollama address</label><input type="text" id="sfOU" class="lyrform-in" style="width:100%" placeholder="http://127.0.0.1:11434"></div></div>
+     <p class="kbd" id="pvHelp"></p>
      <div id="smCheckOut" class="kbd"></div>
     </div></details>
  </div></section></div>
@@ -6206,7 +6313,7 @@ async function smDevices(){if(!navigator.mediaDevices||!navigator.mediaDevices.e
 function smFill(id,val){const e=$(id);if(document.activeElement!==e&&e.value!==String(val==null?'':val))e.value=val==null?'':val;}
 function smRender(){const d=SMD;if(!d)return;
   const key=JSON.stringify([d,SMP,SM.on]);if(key===SMKEY)return;SMKEY=key;
-  const c=d.cfg;smFill('#sfW',c.whisper);smFill('#sfM',c.model);smFill('#sfF',c.ffmpeg);smFill('#sfL',c.lang);smFill('#sfT',c.threads);smFill('#sfC',c.claude);smFill('#sfV',c.vocab);smFill('#sfMR',c.model_rec);$('#sfSpeed').value=c.speed||'fast';{const m=(c.model||'').toLowerCase();$('#smTip').textContent=!m?'':m.includes('tiny')?'This is the smallest model: fast, but many mistakes. Use small.en or medium.en.':m.includes('base')?'A small model: expect mistakes on names and fast speech. small.en or medium.en are much more accurate.':m.includes('turbo')?'The best choice: close to the most accurate model and much faster than the other large ones.':m.includes('small')?'A good balance for live use.':(m.includes('medium')||m.includes('large'))?'Very accurate, but needs a fast computer to keep up live.':'';}$('#sfAI').checked=!!c.use_ai;$('#sfKeyS').textContent=c.has_key?'(a key is saved)':'(none yet)';
+  const c=d.cfg;smFill('#sfW',c.whisper);smFill('#sfM',c.model);smFill('#sfF',c.ffmpeg);smFill('#sfL',c.lang);smFill('#sfT',c.threads);smFill('#sfC',c.claude);smFill('#sfV',c.vocab);smFill('#sfMR',c.model_rec);$('#sfSpeed').value=c.speed||'fast';{const m=(c.model||'').toLowerCase();$('#smTip').textContent=!m?'':m.includes('tiny')?'This is the smallest model: fast, but many mistakes. Use small.en or medium.en.':m.includes('base')?'A small model: expect mistakes on names and fast speech. small.en or medium.en are much more accurate.':m.includes('turbo')?'The best choice: close to the most accurate model and much faster than the other large ones.':m.includes('small')?'A good balance for live use.':(m.includes('medium')||m.includes('large'))?'Very accurate, but needs a fast computer to keep up live.':'';}$('#sfAI').checked=!!c.use_ai;$('#sfKeyS').textContent=c.has_key?'(a key is saved)':'(none yet)';$('#sfGKeyS').textContent=c.has_gkey?'(a key is saved)':'(none yet)';smFill('#sfGM',c.gmodel);smFill('#sfOM',c.omodel);smFill('#sfOU',c.ourl);if(document.activeElement.id!=='sfProv')$('#sfProv').value=c.ai||'claude';pvShow();
   const lst=(id,a)=>{$(id).innerHTML=(a||[]).map(p=>`<option value="${esc(p)}">`).join('');};lst('#smWL',d.found&&d.found.whisper);lst('#smML',d.found&&d.found.model);lst('#smFL',d.found&&d.found.ffmpeg);
   $('#smFinding').textContent=d.finding?'Searching this computer\u2026 (up to 30 seconds)':(d.found?'Found '+d.found.whisper.length+' whisper, '+d.found.model.length+' model, '+d.found.ffmpeg.length+' ffmpeg.':'');
   $('#smCheckOut').innerHTML=(d.check||[]).map(x=>`<div>${x.ok?'<span style="color:#3ecf8e">\u2713</span>':'<span style="color:#ef5350">\u2717</span>'} <b>${esc(x.label)}</b> \u00b7 ${esc(x.msg)}</div>`).join('');
@@ -6230,7 +6337,7 @@ function smTrans(d){const box=$('#smTrans'),near=box.scrollHeight-box.scrollTop-
   box.innerHTML=(d.segs.length?'<div class="row" style="margin-bottom:8px"><button class="btn sm" id="smDl">Download transcript</button><span class="kbd">Select any words to send them to the screen.</span></div>':'')+(d.segs.length?d.segs.map(sg=>{let t=esc(sg.text);qs.forEach(q=>{const e=esc(q),i=t.toLowerCase().indexOf(e.toLowerCase());if(i>=0)t=t.slice(0,i)+'<mark>'+t.slice(i,i+e.length)+'</mark>'+t.slice(i+e.length);});return `<p class="tseg"><span class="ts">${smFmt(sg.t)}</span>${t}</p>`;}).join(''):'<div class="empty" style="padding:14px">Nothing transcribed yet.</div>');
   if(near)box.scrollTop=box.scrollHeight;const dl=$('#smDl');if(dl)dl.onclick=()=>smDown(d.segs.map(x=>'['+smFmt(x.t)+'] '+x.text).join('\n\n'),'sermon-transcript.txt');}
 function smNotes(d){const a=d.a,box=$('#smNotes');
-  box.innerHTML=(d.ai_on?'':'<p class="kbd">Add a Claude key under Setup to get a written summary and the points as they are made. Until then the Flagged tab uses simple checks and <b>Make the final note</b> gives a plain outline.</p>')+
+  box.innerHTML=(d.ai_on?'':'<p class="kbd">Choose Claude, Gemini or Ollama under Setup to get a written summary and the points as they are made. Until then the Flagged tab uses simple checks and <b>Make the final note</b> gives a plain outline.</p>')+
    (a.summary?`<h3 style="margin:6px 0">Summary so far</h3><p style="line-height:1.5">${esc(a.summary)}</p>`:'')+(a.points.length?`<h3 style="margin:10px 0 0">Points</h3><ol>${a.points.map(p=>`<li>${esc(p)}</li>`).join('')}</ol>`:'')+
    `<div class="row"><button class="btn pri sm" id="smNote" ${d.noting||!d.segs.length?'disabled':''}>${d.noting?'Writing the note\u2026':'Make the final note'}</button>${d.note?'<button class="btn sm" id="smNoteCopy">Copy</button><button class="btn sm" id="smNoteDl">Download</button>':''}</div>`+(d.note?`<div class="nbox">${esc(d.note)}</div>`:'');
   const n=$('#smNote');if(n)n.onclick=async()=>{const r=await api('/api/sermon/note',{});if(!r.ok)$('#smErr').textContent=r.error;};
@@ -6264,6 +6371,9 @@ $('#smFile').onchange=async e=>{const f=e.target.files[0];e.target.value='';if(!
 $$('#smTabs button').forEach(b=>b.onclick=()=>{SMP=b.dataset.p;SMKEY='';try{getSelection().removeAllRanges();}catch(e){}$('#smSel').classList.add('hide');smRender();});
 const smCfg=(o)=>api('/api/sermon/settings',o);let smT=null;
 [['#sfMR','model_rec'],['#sfV','vocab'],['#sfW','whisper'],['#sfM','model'],['#sfF','ffmpeg'],['#sfL','lang'],['#sfT','threads'],['#sfC','claude']].forEach(([id,k])=>$(id).oninput=()=>{clearTimeout(smT);smT=setTimeout(()=>smCfg({[k]:$(id).value}),500);});
+const PVH={claude:'The key is kept in a file on this computer and is only sent to Claude.',gemini:'Get a free key at aistudio.google.com (sign in, press Get API key). Free keys have daily limits, which is plenty for one sermon. Google may use content sent on the free tier to improve its products.',ollama:'Install Ollama from ollama.com, then in a Command Prompt run:  ollama pull llama3.2:3b . Nothing leaves this computer. It starts after you press Stop, reads the sermon in small sections and can take several minutes. Close other programs first.'};
+function pvShow(){const v=$('#sfProv').value;$('#pvClaude').classList.toggle('hide',v!=='claude');$('#pvGemini').classList.toggle('hide',v!=='gemini');$('#pvOllama').classList.toggle('hide',v!=='ollama');$('#pvHelp').textContent=PVH[v]+' Without any AI, quotes are flagged with simple checks on this computer only.';}
+$('#sfProv').onchange=e=>{pvShow();smCfg({ai:e.target.value});};$('#sfGK').onchange=e=>{smCfg({gkey:e.target.value}).then(()=>{e.target.value='';});};$('#sfGM').onchange=e=>smCfg({gmodel:e.target.value});$('#sfOM').onchange=e=>smCfg({omodel:e.target.value});$('#sfOU').onchange=e=>smCfg({ourl:e.target.value});
 $('#sfSpeed').onchange=e=>smCfg({speed:e.target.value});$('#sfAI').onchange=e=>smCfg({use_ai:e.target.checked});$('#sfK').onchange=e=>{smCfg({apikey:e.target.value}).then(()=>{e.target.value='';});};
 $('#smFind').onclick=()=>api('/api/sermon/find',{});$('#smCheck').onclick=async()=>{await smCfg({whisper:$('#sfW').value,model:$('#sfM').value,ffmpeg:$('#sfF').value});api('/api/sermon/check',{});};
 document.addEventListener('selectionchange',()=>{const sel=window.getSelection(),t=sel?sel.toString().trim():'',n=sel&&sel.anchorNode&&(sel.anchorNode.nodeType===1?sel.anchorNode:sel.anchorNode.parentElement);$('#smSel').classList.toggle('hide',!(t.length>3&&n&&n.closest&&n.closest('#smTrans')&&SMP==='trans'));});
