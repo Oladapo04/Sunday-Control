@@ -44,7 +44,7 @@ import urllib.error
 import urllib.request
 from urllib.parse import parse_qs, quote, urlparse
 
-APP_VERSION = "1.3.3"
+APP_VERSION = "1.3.0"
 _DATA_ROOT = os.environ.get("APPDATA") or os.path.join(os.path.expanduser("~"), ".config")
 APP_DIR = os.path.join(_DATA_ROOT, "Sunday Control")
 _OLD_DIR = os.path.join(_DATA_ROOT, "CHOP Generator", "Sunday Control")      # where earlier versions kept their files
@@ -2654,10 +2654,12 @@ SERM_PATH = os.path.join(APP_DIR, "sermon.json")
 SESS_PATH = os.path.join(APP_DIR, "sermon_session.json")
 SERM_TMP = os.path.join(APP_DIR, "sermon_tmp")
 CNW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-SC = {"whisper": "", "model": "", "ffmpeg": "", "lang": "en", "threads": 4, "apikey": "", "claude": "claude-sonnet-5-5", "use_ai": True, "vocab": "", "careful": True, "model_rec": ""}
+SC = {"whisper": "", "model": "", "ffmpeg": "", "lang": "en", "threads": 4, "apikey": "", "claude": "claude-sonnet-5-5", "use_ai": True, "vocab": "", "careful": True, "speed": "fast", "model_rec": ""}
 _sc = _read(SERM_PATH, {})
 if isinstance(_sc, dict):
     SC.update({k: v for k, v in _sc.items() if k in SC})
+if SC.get("speed") not in ("careful", "balanced", "fast"):
+    SC["speed"] = "fast"
 EMPTY_A = {"quotes": [], "keywords": [], "points": [], "scripture": [], "summary": ""}
 SERMON = {"segs": [], "ai": None, "aerr": "", "ai_busy": False, "ai_at": 0, "aw": 0, "note": "", "noting": False, "status": "", "err": "",
           "mic": False, "queue": 0, "progress": None, "hidden": [], "found": None, "finding": False, "check": None, "base": 0, "cancel": False, "job": ""}
@@ -2787,15 +2789,15 @@ def _prev_tail():
         return SERMON["segs"][-1]["text"][-220:] if SERMON["segs"] else ""
 
 
-def _whisper_text(wav, prev="", model=None):
+def _whisper_text(wav, prev="", model=None, quick=False):
     if not (SC["whisper"] and os.path.isfile(SC["whisper"])):
         raise ValueError("The whisper program was not found. Check the paths under Setup.")
     model = model if (model and os.path.isfile(model)) else SC["model"]
     if not (model and os.path.isfile(model)):
         raise ValueError("The whisper model file was not found. Check the paths under Setup.")
     cmd = [SC["whisper"], "-m", model, "-f", wav, "-l", (SC["lang"] or "en"), "-nt", "-np", "-t", str(int(SC["threads"] or 4))]
-    prompt = " ".join(x for x in (SC.get("vocab", ""), prev) if x).strip()[-700:]
-    extra = (["--prompt", prompt] if prompt else []) + ["-bs", "5"]            # context + beam search = fewer wrong words
+    prompt = " ".join(x for x in (SC.get("vocab", ""), prev) if x).strip()[-(260 if quick else 700):]
+    extra = (["--prompt", prompt] if prompt else []) + ["-bs", "1" if quick else "5"]            # context + beam search = fewer wrong words
     try:
         r = subprocess.run(cmd + extra, capture_output=True, timeout=900, creationflags=CNW)
         if r.returncode != 0 and re.search(r"unknown (argument|option)|invalid", (r.stderr + r.stdout).decode("utf8", "replace"), re.I):
@@ -2849,7 +2851,11 @@ def _transcribe_pcm(pcm, t):
     p = os.path.join(SERM_TMP, "chunk-" + uuid.uuid4().hex[:8] + ".wav")
     _wav_bytes_text(pcm, p)
     try:
-        _add_seg(_whisper_text(p, _prev_tail()), t, True)
+        t0 = time.time()
+        txt = _whisper_text(p, _prev_tail(), None, SC.get("speed") == "fast")
+        with LOCK:
+            SERMON["lag"] = [round(time.time() - t0, 1), round(len(samples) / 16000, 1)]
+        _add_seg(txt, t, True)
     finally:
         with contextlib.suppress(OSError):
             os.remove(p)
@@ -3488,7 +3494,7 @@ def api_sermon_get(req):
     cfg = {k: v for k, v in SC.items() if k != "apikey"}
     cfg["has_key"] = bool(SC["apikey"])
     return {"ok": True, "cfg": cfg, "segs": SERMON["segs"], "a": a, "aerr": SERMON["aerr"], "ai_busy": SERMON["ai_busy"], "note": SERMON["note"],
-            "noting": SERMON["noting"], "status": SERMON["status"], "err": SERMON["err"], "mic": SERMON["mic"], "queue": SERMON["queue"],
+            "noting": SERMON["noting"], "status": SERMON["status"], "err": SERMON["err"], "mic": SERMON["mic"], "queue": SERMON["queue"], "lag": SERMON.get("lag"),
             "progress": SERMON["progress"], "found": SERMON["found"], "finding": SERMON["finding"], "check": SERMON["check"], "ai_on": ai_ready(),
             "sv": SV[0]}
 
@@ -3505,6 +3511,8 @@ def api_sermon_settings(req):
         SC["use_ai"] = bool(req["use_ai"])
     if "careful" in req:
         SC["careful"] = bool(req["careful"])
+    if req.get("speed") in ("careful", "balanced", "fast"):
+        SC["speed"] = req["speed"]
     if "vocab" in req:
         SC["vocab"] = re.sub(r"\s+", " ", str(req["vocab"] or "")).strip()[:600]
     if "apikey" in req and req["apikey"] is not None:
@@ -5803,7 +5811,8 @@ dialog::backdrop{background:rgba(6,7,9,.66);backdrop-filter:blur(2px)}
      <div><label class="l">Whisper model file (ggml-*.bin)</label><input type="text" id="sfM" class="lyrform-in" style="width:100%" list="smML" placeholder="C:\whisper.cpp\models\ggml-small.en.bin"><datalist id="smML"></datalist><p class="kbd" id="smTip" style="margin-top:4px"></p></div>
      <div><label class="l">Model for recordings (optional, can be bigger and slower)</label><input type="text" id="sfMR" class="lyrform-in" style="width:100%" list="smML" placeholder="C:\whisper.cpp\models\ggml-large-v3-turbo.bin"></div>
      <div><label class="l">Words to help it spell right (names, places, church terms)</label><textarea id="sfV" rows="3" class="lyrform-in" style="width:100%" placeholder="Pastor Adeyemi, Lagos, Bethel, Hallelujah, Deuteronomy"></textarea></div>
-     <label class="l" style="color:var(--ink)"><input type="checkbox" id="sfCare"> Wait for longer pieces (more accurate, a few seconds slower)</label>
+     <div><label class="l">How quickly words appear</label><select id="sfSpeed" class="sel"><option value="fast">Fast: every 3 to 8 seconds (best for scripture on screen)</option><option value="balanced">Balanced: every 6 to 15 seconds</option><option value="careful">Careful: every 10 to 25 seconds (most accurate notes)</option></select>
+     <p class="kbd" id="smLag" style="margin:4px 0 0"></p></div>
      <div><label class="l">ffmpeg (only needed for recordings)</label><input type="text" id="sfF" class="lyrform-in" style="width:100%" list="smFL" placeholder="C:\ffmpeg\bin\ffmpeg.exe"><datalist id="smFL"></datalist></div>
      <div class="two"><div><label class="l">Language</label><input type="text" id="sfL" class="lyrform-in" style="width:100%" list="smLL"><datalist id="smLL"><option value="en"><option value="auto"><option value="es"><option value="fr"><option value="pt"><option value="de"></datalist></div>
       <div><label class="l">Processor threads</label><input type="number" id="sfT" class="lyrform-in" style="width:100%" min="1" max="32"></div></div>
@@ -6161,13 +6170,13 @@ async function smDevices(){if(!navigator.mediaDevices||!navigator.mediaDevices.e
 function smFill(id,val){const e=$(id);if(document.activeElement!==e&&e.value!==String(val==null?'':val))e.value=val==null?'':val;}
 function smRender(){const d=SMD;if(!d)return;
   const key=JSON.stringify([d,SMP,SM.on]);if(key===SMKEY)return;SMKEY=key;
-  const c=d.cfg;smFill('#sfW',c.whisper);smFill('#sfM',c.model);smFill('#sfF',c.ffmpeg);smFill('#sfL',c.lang);smFill('#sfT',c.threads);smFill('#sfC',c.claude);smFill('#sfV',c.vocab);smFill('#sfMR',c.model_rec);$('#sfCare').checked=c.careful!==false;{const m=(c.model||'').toLowerCase();$('#smTip').textContent=!m?'':m.includes('tiny')?'This is the smallest model: fast, but many mistakes. Use small.en or medium.en.':m.includes('base')?'A small model: expect mistakes on names and fast speech. small.en or medium.en are much more accurate.':m.includes('turbo')?'The best choice: close to the most accurate model and much faster than the other large ones.':m.includes('small')?'A good balance for live use.':(m.includes('medium')||m.includes('large'))?'Very accurate, but needs a fast computer to keep up live.':'';}$('#sfAI').checked=!!c.use_ai;$('#sfKeyS').textContent=c.has_key?'(a key is saved)':'(none yet)';
+  const c=d.cfg;smFill('#sfW',c.whisper);smFill('#sfM',c.model);smFill('#sfF',c.ffmpeg);smFill('#sfL',c.lang);smFill('#sfT',c.threads);smFill('#sfC',c.claude);smFill('#sfV',c.vocab);smFill('#sfMR',c.model_rec);$('#sfSpeed').value=c.speed||'fast';{const m=(c.model||'').toLowerCase();$('#smTip').textContent=!m?'':m.includes('tiny')?'This is the smallest model: fast, but many mistakes. Use small.en or medium.en.':m.includes('base')?'A small model: expect mistakes on names and fast speech. small.en or medium.en are much more accurate.':m.includes('turbo')?'The best choice: close to the most accurate model and much faster than the other large ones.':m.includes('small')?'A good balance for live use.':(m.includes('medium')||m.includes('large'))?'Very accurate, but needs a fast computer to keep up live.':'';}$('#sfAI').checked=!!c.use_ai;$('#sfKeyS').textContent=c.has_key?'(a key is saved)':'(none yet)';
   const lst=(id,a)=>{$(id).innerHTML=(a||[]).map(p=>`<option value="${esc(p)}">`).join('');};lst('#smWL',d.found&&d.found.whisper);lst('#smML',d.found&&d.found.model);lst('#smFL',d.found&&d.found.ffmpeg);
   $('#smFinding').textContent=d.finding?'Searching this computer\u2026 (up to 30 seconds)':(d.found?'Found '+d.found.whisper.length+' whisper, '+d.found.model.length+' model, '+d.found.ffmpeg.length+' ffmpeg.':'');
   $('#smCheckOut').innerHTML=(d.check||[]).map(x=>`<div>${x.ok?'<span style="color:#3ecf8e">\u2713</span>':'<span style="color:#ef5350">\u2717</span>'} <b>${esc(x.label)}</b> \u00b7 ${esc(x.msg)}</div>`).join('');
   const listening=SM.on||d.mic;$('#smStart').classList.toggle('pri',!listening);$('#smStop').classList.toggle('pri',!!listening);$('#smStart').disabled=!!SM.on;
   $('#mainTabs>[data-v="sm"]').classList.toggle('rec',!!listening);
-  const bits=[];if(listening)bits.push('<b style="color:#ef5350">\u25cf LISTENING</b>');if(d.queue>0)bits.push(d.queue+' waiting');if(d.status)bits.push(esc(d.status));if(d.ai_busy)bits.push('Claude is reading\u2026');$('#smStat').innerHTML=bits.join(' \u00b7 ');
+  const bits=[];if(listening)bits.push('<b style="color:#ef5350">\u25cf LISTENING</b>');if(d.queue>0)bits.push(d.queue+' waiting');{const lg=d.lag,sl=$('#smLag');if(sl){const slow=lg&&lg[0]>lg[1]*0.8;sl.innerHTML=lg?('Last piece: '+lg[1]+' s of speech took '+lg[0]+' s to read.'+(slow?' <b style="color:var(--warn,#e0a030)">This computer is struggling to keep up. Use a smaller model (such as base.en or tiny.en) or raise the number of threads.</b>':'')):'';}}if(d.status)bits.push(esc(d.status));if(d.ai_busy)bits.push('Claude is reading\u2026');$('#smStat').innerHTML=bits.join(' \u00b7 ');
   $('#smErr').textContent=d.err||'';
   const pw=$('#smProgW');if(d.progress){pw.classList.remove('hide');$('#smProg').style.width=Math.round(d.progress.done/Math.max(1,d.progress.total)*100)+'%';}else pw.classList.add('hide');
   $$('#smTabs button').forEach(b=>b.classList.toggle('on',b.dataset.p===SMP));['flag','trans','notes'].forEach(p=>$('#sm'+p[0].toUpperCase()+p.slice(1)).classList.toggle('hide',p!==SMP));
@@ -6197,11 +6206,11 @@ async function smStart(){if(SM.on)return;const msg=$('#smErr');msg.textContent='
   try{const mic=$('#smMic').value;SM.stream=await navigator.mediaDevices.getUserMedia({audio:Object.assign({echoCancellation:false,noiseSuppression:false,autoGainControl:true},mic?{deviceId:{ideal:mic}}:{})});}
   catch(e){await api('/api/sermon/mic',{on:false});msg.textContent=e.name==='NotAllowedError'?'The microphone was blocked. Allow it for this address in the browser.'+(window.pywebview?' If it keeps happening in the app window, start Sunday_Control.exe with --browser at the end of its shortcut.':''):(e.name||'Error')+': '+(e.message||'');return;}
   smDevices();const AC=window.AudioContext||window.webkitAudioContext;try{SM.ctx=new AC({sampleRate:16000});}catch(e){SM.ctx=new AC();}SM.src=SM.ctx.createMediaStreamSource(SM.stream);SM.node=SM.ctx.createScriptProcessor(4096,1,1);SM.gain=SM.ctx.createGain();SM.gain.gain.value=0;
-  SM.buf=[];SM.n=0;SM.quiet=0;SM.start=Date.now();SM.sent=0;SM.on=true;{const care=!SMD||SMD.cfg.careful!==false;SM.min=window.SM_TEST_MIN||(care?10:6);SM.max=window.SM_TEST_MAX||(care?25:15);}
+  SM.buf=[];SM.n=0;SM.quiet=0;SM.start=Date.now();SM.sent=0;SM.on=true;{const sp=(SMD&&SMD.cfg.speed)||'fast',P={fast:[3,8,5600],balanced:[6,15,8000],careful:[10,25,8000]}[sp];SM.min=window.SM_TEST_MIN||P[0];SM.max=window.SM_TEST_MAX||P[1];SM.pause=P[2];}
   SM.node.onaudioprocess=e=>{if(!SM.on||!SM.ctx)return;const d=e.inputBuffer.getChannelData(0),ratio=SM.ctx.sampleRate/16000,m=Math.floor(d.length/ratio),o=new Float32Array(m);let sq=0;
     for(let i=0;i<m;i++){const a=Math.floor(i*ratio),b=Math.max(a+1,Math.floor((i+1)*ratio));let t=0;for(let j=a;j<b;j++)t+=d[j];o[i]=t/(b-a);sq+=o[i]*o[i];}
     const rms=Math.sqrt(sq/Math.max(1,m));SM.lvl=rms;SM.buf.push(o);SM.n+=m;SM.quiet=rms<0.012?SM.quiet+m:0;
-    if((SM.n>=SM.min*16000&&SM.quiet>=8000)||SM.n>=SM.max*16000)smFlush();};
+    if((SM.n>=SM.min*16000&&SM.quiet>=(SM.pause||8000))||SM.n>=SM.max*16000)smFlush();};
   SM.src.connect(SM.node);SM.node.connect(SM.gain);SM.gain.connect(SM.ctx.destination);smRender();smMeter();}
 function smFlush(){if(!SM.n)return;const all=new Int16Array(SM.n);let k=0;SM.buf.forEach(b=>{for(let i=0;i<b.length;i++){const v=Math.max(-1,Math.min(1,b[i]));all[k++]=v<0?v*32768:v*32767;}});
   const t0=Math.max(0,(Date.now()-SM.start)/1000-SM.n/16000);SM.buf=[];SM.n=0;SM.quiet=0;
@@ -6219,7 +6228,7 @@ $('#smFile').onchange=async e=>{const f=e.target.files[0];e.target.value='';if(!
 $$('#smTabs button').forEach(b=>b.onclick=()=>{SMP=b.dataset.p;SMKEY='';try{getSelection().removeAllRanges();}catch(e){}$('#smSel').classList.add('hide');smRender();});
 const smCfg=(o)=>api('/api/sermon/settings',o);let smT=null;
 [['#sfMR','model_rec'],['#sfV','vocab'],['#sfW','whisper'],['#sfM','model'],['#sfF','ffmpeg'],['#sfL','lang'],['#sfT','threads'],['#sfC','claude']].forEach(([id,k])=>$(id).oninput=()=>{clearTimeout(smT);smT=setTimeout(()=>smCfg({[k]:$(id).value}),500);});
-$('#sfCare').onchange=e=>smCfg({careful:e.target.checked});$('#sfAI').onchange=e=>smCfg({use_ai:e.target.checked});$('#sfK').onchange=e=>{smCfg({apikey:e.target.value}).then(()=>{e.target.value='';});};
+$('#sfSpeed').onchange=e=>smCfg({speed:e.target.value});$('#sfAI').onchange=e=>smCfg({use_ai:e.target.checked});$('#sfK').onchange=e=>{smCfg({apikey:e.target.value}).then(()=>{e.target.value='';});};
 $('#smFind').onclick=()=>api('/api/sermon/find',{});$('#smCheck').onclick=async()=>{await smCfg({whisper:$('#sfW').value,model:$('#sfM').value,ffmpeg:$('#sfF').value});api('/api/sermon/check',{});};
 document.addEventListener('selectionchange',()=>{const sel=window.getSelection(),t=sel?sel.toString().trim():'',n=sel&&sel.anchorNode&&(sel.anchorNode.nodeType===1?sel.anchorNode:sel.anchorNode.parentElement);$('#smSel').classList.toggle('hide',!(t.length>3&&n&&n.closest&&n.closest('#smTrans')&&SMP==='trans'));});
 $$('#smSel [data-to]').forEach(b=>{b.onmousedown=e=>e.preventDefault();b.onclick=async()=>{const t=window.getSelection().toString().trim().replace(/\s+/g,' ');if(!t)return;const to=b.dataset.to;const r=await api('/api/sermon/send',{text:t,to:to==='add'?'':to});$('#smErr').textContent=r.ok?'':r.error;};});
