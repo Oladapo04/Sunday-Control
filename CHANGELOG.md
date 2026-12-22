@@ -1,10 +1,11 @@
 # Changelog
 
-## 1.4.0
+## 1.4.1
 
+* The new logo is now built into the program, so the taskbar and window icon always show it (an old icon file can no longer override it). The app also gets its own taskbar identity on Windows.
 * New logo: a sun rising over a sound-desk fader. It is the app icon, the installer icon, the tab icon and the logo in the top corner.
 * New: a five-second opening screen with the logo when the app starts. A fader slides along the bottom while it loads. Click or press any key to skip it, or turn it off in Settings -> General.
-* Tidier screens: the sermon **Setup** (Whisper files, speed, who writes the notes) now lives in **Settings -> Sermon**, and how lower thirds look (style, colour, position, size, the scripture bar, the scrolling-text look and the OBS address) is in **Settings -> Lower thirds**, with a live preview. The Sermon and Lower thirds tabs keep only what you use during the service, plus a button that opens the right Settings page.
+* Tidier screens: the sermon **Setup** (Whisper files, speed, who writes the notes) now lives in **Settings -> Sermon**, and how lower thirds look (style, colour, position, size, the scripture bar, the scrolling-text look and the OBS address) is in **Settings -> Lower thirds**, (the live preview stays on the Lower thirds tab). The Sermon and Lower thirds tabs keep only what you use during the service, plus a button that opens the right Settings page.
 * Recordings are transcribed more accurately: the sound is cleaned first (rumble and hiss removed, quiet speakers lifted), each piece is read without the earlier text as a hint (this stops it getting stuck repeating one sentence), repeated sentences are collapsed, "(speaking in foreign language)" and "(audience applauding)" style guesses are removed, and a piece that comes back as a loop is read again.
 * Fixed: changing *Scripture shows as* or *Lyrics show as* no longer sends the scripture back to the first verse you searched. It stays on the verse you are on, and changing the lyrics setting never touches the scripture.
 * Fixed: *Most characters on one screen* can now be set as low as 40 (it used to jump back to 150). There is a separate limit for lower thirds in Settings -> General.
@@ -60,5 +61,5 @@
 * Scripture, service timer, ProPresenter link, slides, song lyrics, camera and sound input, quotes, sermon transcription, media library, phone remote.
 * Fixed "too many values to unpack" when a Bible reference was written in a longer form.
 * The app no longer shuts itself down after a quiet spell or after the computer sleeps.
-* Settings now live in `%APPDATA%\\\\Sunday Control` (older settings are copied across on first start).
+* Settings now live in `%APPDATA%\\Sunday Control` (older settings are copied across on first start).
 
