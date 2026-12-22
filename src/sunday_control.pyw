@@ -45,7 +45,7 @@ import urllib.error
 import urllib.request
 from urllib.parse import parse_qs, quote, urlparse
 
-APP_VERSION = "1.3.5"
+APP_VERSION = "1.3.6"
 _DATA_ROOT = os.environ.get("APPDATA") or os.path.join(os.path.expanduser("~"), ".config")
 APP_DIR = os.path.join(_DATA_ROOT, "Sunday Control")
 _OLD_DIR = os.path.join(_DATA_ROOT, "CHOP Generator", "Sunday Control")      # where earlier versions kept their files
@@ -2794,19 +2794,54 @@ def _prev_tail():
 _BOOK_HINT = "Romans, Ephesians, Philippians, Colossians, Galatians, Corinthians, Thessalonians, Deuteronomy, Leviticus, Habakkuk, Zechariah, Ecclesiastes, Hebrews."
 
 
-def _whisper_text(wav, prev="", model=None, quick=False):
+_CAPTION = re.compile(r"[\(\[\*][^\)\]\*]{0,60}[\)\]\*]")                  # (applause) [music] *sigh* - whisper's guesses at non-speech
+
+
+def _collapse_loops(t):
+    """Whisper sometimes gets stuck and repeats one sentence or phrase many times. Keep at most two."""
+    parts = re.split(r"(?<=[.!?])\s+", t)
+    out = []
+    for x in parts:
+        if len(out) >= 2 and _norm(x) and _norm(x) == _norm(out[-1]) == _norm(out[-2]):
+            continue
+        out.append(x)
+    t = " ".join(out)
+    t = re.sub(r"(\b[\w' ,]{3,60}?[.,!?]?)(\s+\1){2,}", r"\1\2", t, flags=re.I)         # a phrase said three or more times in a row
+    return t
+
+
+def _looped(raw, clean):
+    return len(clean) < len(raw) * 0.7 and len(raw) > 120
+
+
+def _whisper_run(wav, model, prompt, beam, noctx=True):
+    cmd = [SC["whisper"], "-m", model, "-f", wav, "-l", (SC["lang"] or "en"), "-nt", "-np", "-t", str(int(SC["threads"] or 4))]
+    extra = (["--prompt", prompt] if prompt else []) + ["-bs", str(beam)]
+    if noctx:
+        extra += ["-mc", "0"]                                                   # no carry-over between its own windows: stops runaway repeats
+    extra += ["-sns", "-nth", "0.5"]                                            # skip noises, be stricter about "is this speech"
+    r = None
+    for _ in range(6):                                                          # an older build may not know some options: drop them one by one
+        r = subprocess.run(cmd + extra, capture_output=True, timeout=900, creationflags=CNW)
+        err = (r.stderr + r.stdout).decode("utf8", "replace")
+        m = re.search(r"unknown (?:argument|option)\s*:?\s*(\S+)", err, re.I)
+        if r.returncode == 0 or not m or m.group(1) not in extra:
+            break
+        i = extra.index(m.group(1))
+        del extra[i:i + (2 if m.group(1) in ("--prompt", "-bs", "-mc", "-nth") else 1)]
+    return r
+
+
+def _whisper_text(wav, prev="", model=None, quick=False, usectx=True):
     if not (SC["whisper"] and os.path.isfile(SC["whisper"])):
         raise ValueError("The whisper program was not found. Check the paths under Setup.")
     model = model if (model and os.path.isfile(model)) else SC["model"]
     if not (model and os.path.isfile(model)):
         raise ValueError("The whisper model file was not found. Check the paths under Setup.")
-    cmd = [SC["whisper"], "-m", model, "-f", wav, "-l", (SC["lang"] or "en"), "-nt", "-np", "-t", str(int(SC["threads"] or 4))]
-    prompt = " ".join(x for x in (SC.get("vocab", ""), _BOOK_HINT, prev[-220:]) if x).strip()[-(430 if quick else 700):]
-    extra = (["--prompt", prompt] if prompt else []) + ["-bs", "1" if quick else "5"]            # context + beam search = fewer wrong words
+    base = " ".join(x for x in (SC.get("vocab", ""), _BOOK_HINT) if x).strip()
+    prompt = (base + " " + (prev[-220:] if usectx else "")).strip()[-(430 if quick else 700):]
     try:
-        r = subprocess.run(cmd + extra, capture_output=True, timeout=900, creationflags=CNW)
-        if r.returncode != 0 and re.search(r"unknown (argument|option)|invalid", (r.stderr + r.stdout).decode("utf8", "replace"), re.I):
-            r = subprocess.run(cmd, capture_output=True, timeout=900, creationflags=CNW)      # an older build without those options
+        r = _whisper_run(wav, model, prompt, 1 if quick else 5)
     except subprocess.TimeoutExpired:
         raise ValueError("Whisper took too long on one piece. Try a smaller model.")
     except OSError as e:
@@ -2816,9 +2851,16 @@ def _whisper_text(wav, prev="", model=None, quick=False):
         raise ValueError("That whisper program is the old 'main' one. Use whisper-cli.exe instead.")
     if r.returncode != 0 and not out.strip():
         raise ValueError("Whisper stopped with an error: " + r.stderr.decode("utf8", "replace").strip()[-200:])
-    t = re.sub(r"\[[^\]]*\]", " ", out)
-    t = re.sub(r"\((?:music|applause|laughter|silence|singing|inaudible|blank_audio)[^)]*\)", " ", t, flags=re.I)
-    t = re.sub(r"\s+", " ", t).strip()
+    raw = re.sub(r"\s+", " ", re.sub(r"\[[^\]]*\]", " ", out)).strip()
+    t = re.sub(r"\s+", " ", _CAPTION.sub(" ", raw)).strip()
+    t2 = _collapse_loops(t)
+    bad = _looped(t, t2) or (len(raw) > 0 and len(t) < 8 and not quick and usectx)      # stuck in a loop, or only a caption came back
+    t = t2
+    if bad and not quick and prompt != base:                                    # try again once without the earlier text as a hint
+        try:
+            return _whisper_text(wav, "", model, quick, False)
+        except ValueError:
+            pass
     if t.lower().strip(" .!,") in ("thank you", "thanks for watching", "you", "bye", "thank you for watching"):
         return ""
     if prompt and len(t) < len(prompt) + 20 and _norm(t) and _norm(t) in _norm(prompt):        # it only repeated what it was told
@@ -2875,7 +2917,7 @@ def _transcribe_file(path):
         with LOCK:
             SERMON["status"] = "Preparing the recording..."
             sbump()
-        r = subprocess.run([SC["ffmpeg"], "-y", "-i", path, "-vn", "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le", "-f", "segment", "-segment_time", "30",
+        r = subprocess.run([SC["ffmpeg"], "-y", "-i", path, "-vn", "-af", "highpass=f=80,lowpass=f=7600,dynaudnorm=f=200:g=15:p=0.9", "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le", "-f", "segment", "-segment_time", "30",
                             "-reset_timestamps", "1", os.path.join(out, "s%05d.wav")], capture_output=True, timeout=3600, creationflags=CNW)
         files = sorted(f for f in os.listdir(out) if f.endswith(".wav"))
         if not files:
@@ -2888,7 +2930,7 @@ def _transcribe_file(path):
                 SERMON["progress"] = {"done": i, "total": len(files)}
                 SERMON["status"] = f"Transcribing the recording ({i + 1} of {len(files)})..."
                 sbump()
-            _add_seg(_whisper_text(os.path.join(out, f), _prev_tail(), SC.get("model_rec")), base + i * 30)
+            _add_seg(_whisper_text(os.path.join(out, f), "", SC.get("model_rec"), False, False), base + i * 30)
     finally:
         shutil.rmtree(out, ignore_errors=True)
         with contextlib.suppress(OSError):

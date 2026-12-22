@@ -1,6 +1,8 @@
 # Changelog
 
 ## 1.3.0
+
+- Recordings are transcribed more accurately: the sound is cleaned first (rumble and hiss removed, quiet speakers lifted), each piece is read without the earlier text as a hint (this stops it getting stuck repeating one sentence), repeated sentences are collapsed, "(speaking in foreign language)" and "(audience applauding)" style guesses are removed, and a piece that comes back as a loop is read again.
 - Fixed: changing *Scripture shows as* or *Lyrics show as* no longer sends the scripture back to the first verse you searched. It stays on the verse you are on, and changing the lyrics setting never touches the scripture.
 - Fixed: *Most characters on one screen* can now be set as low as 40 (it used to jump back to 150). There is a separate limit for lower thirds in Settings -> General.
 - New: the scripture and lyrics lower third can sit at the **top or bottom** of the screen, and you choose its height and how solid the bar is (Lower thirds tab). It is also smaller by default (about a fifth of the screen). The name lower third can go top or bottom too.
