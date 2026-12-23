@@ -41,11 +41,13 @@ import traceback
 import uuid
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import mimetypes
 import urllib.error
+import urllib.parse
 import urllib.request
 from urllib.parse import parse_qs, quote, urlparse
 
-APP_VERSION = "1.4.1"
+APP_VERSION = "1.4.2"
 _DATA_ROOT = os.environ.get("APPDATA") or os.path.join(os.path.expanduser("~"), ".config")
 APP_DIR = os.path.join(_DATA_ROOT, "Sunday Control")
 _OLD_DIR = os.path.join(_DATA_ROOT, "CHOP Generator", "Sunday Control")      # where earlier versions kept their files
@@ -2656,6 +2658,7 @@ SESS_PATH = os.path.join(APP_DIR, "sermon_session.json")
 SERM_TMP = os.path.join(APP_DIR, "sermon_tmp")
 CNW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 SC = {"whisper": "", "model": "", "ffmpeg": "", "lang": "en", "threads": 4, "apikey": "", "claude": "claude-sonnet-5-5", "use_ai": True, "vocab": "", "careful": True, "speed": "fast", "model_rec": "",
+      "stt": "local", "dgkey": "", "dgmodel": "nova-3",
       "ai": "claude", "gkey": "", "gmodel": "gemini-flash-latest", "ourl": "http://127.0.0.1:11434", "omodel": "llama3.2:3b"}
 _sc = _read(SERM_PATH, {})
 if isinstance(_sc, dict):
@@ -2833,6 +2836,8 @@ def _whisper_run(wav, model, prompt, beam, noctx=True):
 
 
 def _whisper_text(wav, prev="", model=None, quick=False, usectx=True):
+    if SC.get("stt") == "deepgram":
+        return _dg_text(wav)
     if not (SC["whisper"] and os.path.isfile(SC["whisper"])):
         raise ValueError("The whisper program was not found. Check the paths in Settings, Sermon tab.")
     model = model if (model and os.path.isfile(model)) else SC["model"]
@@ -2886,6 +2891,86 @@ def _add_seg(text, t, live=False):
     ai_maybe(False)
 
 
+# ---- Deepgram (cloud speech-to-text, optional) ----
+_DG_TERMS = ["Habakkuk", "Zephaniah", "Haggai", "Obadiah", "Nahum", "Malachi", "Zechariah", "Deuteronomy", "Leviticus", "Ecclesiastes", "Lamentations",
+             "Ezekiel", "Jeremiah", "Philemon", "Philippians", "Colossians", "Thessalonians", "Ephesians", "Galatians", "Corinthians", "Hebrews", "Revelation",
+             "Holy Ghost", "Hallelujah"]
+
+
+def _dg_url(extra=()):
+    base = os.environ.get("SUNDAY_DEEPGRAM_BASE") or "https://api.deepgram.com"
+    model = re.sub(r"[^A-Za-z0-9._-]", "", SC.get("dgmodel") or "") or "nova-3"
+    lang = SC.get("lang") or "en"
+    q = [("model", model), ("language", "multi" if lang == "auto" else lang), ("smart_format", "true"), ("punctuate", "true")] + list(extra)
+    if model.startswith("nova-3"):                                              # nova-3 can be told words to listen for
+        seen, terms = set(), []
+        for t in [x.strip() for x in re.split(r"[,;\n]", SC.get("vocab", ""))] + _DG_TERMS:
+            if t and t.lower() not in seen and len(t) <= 40:
+                seen.add(t.lower())
+                terms.append(t)
+        q += [("keyterm", t) for t in terms[:60]]
+    return base + "/v1/listen?" + urllib.parse.urlencode(q)
+
+
+def _dg_post(url, data, ctype, size, timeout):
+    if not SC.get("dgkey"):
+        raise ValueError("Add your Deepgram key in Settings, Sermon tab.")
+    rq = urllib.request.Request(url, data=data, method="POST", headers={"Authorization": "Token " + SC["dgkey"], "Content-Type": ctype, "Content-Length": str(size)})
+    try:
+        with urllib.request.urlopen(rq, timeout=timeout) as r:
+            return json.loads(r.read())
+    except urllib.error.HTTPError as e:
+        if e.code in (401, 403):
+            raise ValueError("Deepgram did not accept the key. Check that you pasted all of it.")
+        if e.code == 402:
+            raise ValueError("Your Deepgram credit has run out. Add credit on the Deepgram website.")
+        if e.code == 429:
+            raise ValueError("Deepgram is busy or its limit was reached. Wait a moment and try again.")
+        raise ValueError(f"Deepgram answered {e.code}")
+    except (OSError, ValueError) as e:
+        raise ValueError("Could not reach Deepgram. Check the internet connection. " + str(e)[:80])
+
+
+def _dg_alt(j):
+    try:
+        return j["results"]["channels"][0]["alternatives"][0]
+    except (KeyError, IndexError, TypeError):
+        return {}
+
+
+def _dg_text(wav):
+    with open(wav, "rb") as f:
+        data = f.read()
+    return re.sub(r"\s+", " ", _dg_alt(_dg_post(_dg_url(), data, "audio/wav", len(data), 60)).get("transcript", "")).strip()
+
+
+def _transcribe_file_dg(path):
+    try:
+        with LOCK:
+            SERMON["status"] = "Sending the recording to Deepgram..."
+            sbump()
+        size = os.path.getsize(path)
+        with open(path, "rb") as f:
+            alt = _dg_alt(_dg_post(_dg_url(), f, mimetypes.guess_type(path)[0] or "application/octet-stream", size, 3600))
+        base = SERMON["segs"][-1]["t"] + 30 if SERMON["segs"] else 0
+        buckets = {}
+        for w in alt.get("words") or []:
+            buckets.setdefault(int(float(w.get("start", 0)) // 30), []).append(w.get("punctuated_word") or w.get("word", ""))
+        if buckets:
+            for i in sorted(buckets):
+                _add_seg(" ".join(buckets[i]), base + i * 30)
+        elif alt.get("transcript"):
+            _add_seg(alt["transcript"], base)
+    finally:
+        with contextlib.suppress(OSError):
+            os.remove(path)
+        with LOCK:
+            SERMON["progress"] = None
+            SERMON["status"] = ""
+            sbump()
+        ai_maybe(True)
+
+
 def _transcribe_pcm(pcm, t):
     samples = array.array("h")
     samples.frombytes(pcm[: len(pcm) // 2 * 2])
@@ -2909,6 +2994,8 @@ def _transcribe_pcm(pcm, t):
 
 
 def _transcribe_file(path):
+    if SC.get("stt") == "deepgram":
+        return _transcribe_file_dg(path)
     if not (SC["ffmpeg"] and os.path.isfile(SC["ffmpeg"])):
         raise ValueError("ffmpeg was not found. Check the paths in Settings, Sermon tab.")
     out = os.path.join(SERM_TMP, "f" + uuid.uuid4().hex[:6])
@@ -3654,6 +3741,8 @@ def api_sermon_get(req):
     a = _shown()
     cfg = {k: v for k, v in SC.items() if k != "apikey"}
     cfg.pop("gkey", None)
+    cfg.pop("dgkey", None)
+    cfg["has_dgkey"] = bool(SC["dgkey"])
     cfg["has_key"] = bool(SC["apikey"])
     cfg["has_gkey"] = bool(SC["gkey"])
     return {"ok": True, "cfg": cfg, "segs": SERMON["segs"], "a": a, "aerr": SERMON["aerr"], "ai_busy": SERMON["ai_busy"], "note": SERMON["note"],
@@ -3680,6 +3769,12 @@ def api_sermon_settings(req):
         SC["vocab"] = re.sub(r"\s+", " ", str(req["vocab"] or "")).strip()[:600]
     if req.get("ai") in ("claude", "gemini", "ollama"):
         SC["ai"] = req["ai"]
+    if req.get("stt") in ("local", "deepgram"):
+        SC["stt"] = req["stt"]
+    if "dgkey" in req and req["dgkey"] is not None:
+        SC["dgkey"] = re.sub(r"\s", "", str(req["dgkey"]))[:200]
+    if "dgmodel" in req:
+        SC["dgmodel"] = re.sub(r"[^A-Za-z0-9._-]", "", str(req["dgmodel"]))[:30] or "nova-3"
     if "gkey" in req and req["gkey"] is not None:
         SC["gkey"] = str(req["gkey"]).strip()[:300]
     if "gmodel" in req:
@@ -3709,7 +3804,21 @@ def api_sermon_find(req):
 
 def api_sermon_check(req):
     res = []
-    for label, key, args in (("Whisper program", "whisper", ["-h"]), ("ffmpeg", "ffmpeg", ["-version"])):
+    dg = SC.get("stt") == "deepgram"
+    if dg:
+        try:
+            silent = io.BytesIO()
+            with wave.open(silent, "wb") as w:
+                w.setnchannels(1)
+                w.setsampwidth(2)
+                w.setframerate(16000)
+                w.writeframes(b"\0" * 16000)
+            d = silent.getvalue()
+            _dg_post(_dg_url(), d, "audio/wav", len(d), 30)
+            res.append({"label": "Deepgram", "ok": True, "msg": "Connected. It listens for you instead of the Whisper program."})
+        except ValueError as e:
+            res.append({"label": "Deepgram", "ok": False, "msg": str(e)})
+    for label, key, args in (() if dg else (("Whisper program", "whisper", ["-h"]), ("ffmpeg", "ffmpeg", ["-version"]))):
         p = SC[key]
         if not p:
             res.append({"label": label, "ok": False, "msg": "Not set yet."})
@@ -3724,7 +3833,8 @@ def api_sermon_check(req):
             except (OSError, subprocess.TimeoutExpired) as e:
                 res.append({"label": label, "ok": False, "msg": "Could not run it: " + str(e)[:80]})
     m = SC["model"]
-    res.append({"label": "Model file", "ok": bool(m and os.path.isfile(m)), "msg": (("%s, %d MB. " % (os.path.basename(m), os.path.getsize(m) // 1048576)) + _model_tip(m)) if m and os.path.isfile(m) else ("Not set yet." if not m else "No file at that path.")})
+    if not dg:
+        res.append({"label": "Model file", "ok": bool(m and os.path.isfile(m)), "msg": (("%s, %d MB. " % (os.path.basename(m), os.path.getsize(m) // 1048576)) + _model_tip(m)) if m and os.path.isfile(m) else ("Not set yet." if not m else "No file at that path.")})
     if ai_ready():
         nm = _ai_name()
         try:
@@ -3819,9 +3929,12 @@ def sermon_handle_audio(raw, query):
 
 
 def sermon_handle_upload(rfile, n, query):
-    if not (SC["ffmpeg"] and os.path.isfile(SC["ffmpeg"])):
+    if SC.get("stt") == "deepgram":
+        if not SC.get("dgkey"):
+            raise ValueError("Add your Deepgram key in Settings, Sermon tab, first.")
+    elif not (SC["ffmpeg"] and os.path.isfile(SC["ffmpeg"])):
         raise ValueError("ffmpeg was not found. Set it in Settings, Sermon tab, first.")
-    if not (SC["whisper"] and os.path.isfile(SC["whisper"]) and SC["model"] and os.path.isfile(SC["model"])):
+    if SC.get("stt") != "deepgram" and not (SC["whisper"] and os.path.isfile(SC["whisper"]) and SC["model"] and os.path.isfile(SC["model"])):
         raise ValueError("Set the whisper program and model in Settings, Sermon tab, first.")
     os.makedirs(SERM_TMP, exist_ok=True)
     name = re.sub(r"[^A-Za-z0-9._-]", "_", os.path.basename(parse_qs(query).get("name", ["recording"])[0]))[-60:]
@@ -6082,19 +6195,24 @@ dialog::backdrop{background:rgba(6,7,9,.66);backdrop-filter:blur(2px)}
  <div class="row" style="margin-top:8px"><input type="text" id="addAbbr" placeholder="Short name for a new version, e.g. NKJV" style="width:260px;padding:8px 10px;border-radius:9px;background:var(--panel2);color:var(--ink);border:1px solid var(--line)"><input type="file" id="bibfile2" style="flex:1"></div><div id="bibmsg2" class="kbd" style="margin-top:4px"></div>
  <div class="kbd" style="margin-top:4px">Only load Bible versions you have the right to use. The KJV is in the public domain; most modern versions are copyrighted.</div>
  </div><div id="set-sm" class="hide">
- <p class="kbd" style="margin:6px 0">Set this up once: the Whisper program and model, how quickly words appear, and who writes the notes.</p>
+ <p class="kbd" style="margin:6px 0">Set this up once: how speech becomes words (Whisper on this computer, or Deepgram online), how quickly words appear, and who writes the notes.</p>
  <div id="smSetup">
     <div style="display:grid;gap:8px;margin-top:10px">
-     <div class="row"><button class="btn sm" id="smFind">Find them for me</button><button class="btn sm" id="smCheck">Check</button><span id="smFinding" class="kbd"></span></div>
-     <div><label class="l">Whisper program (whisper-cli.exe)</label><input type="text" id="sfW" class="lyrform-in" style="width:100%" list="smWL" placeholder="C:\whisper.cpp\build\bin\Release\whisper-cli.exe"><datalist id="smWL"></datalist></div>
-     <div><label class="l">Whisper model file (ggml-*.bin)</label><input type="text" id="sfM" class="lyrform-in" style="width:100%" list="smML" placeholder="C:\whisper.cpp\models\ggml-small.en.bin"><datalist id="smML"></datalist><p class="kbd" id="smTip" style="margin-top:4px"></p></div>
-     <div><label class="l">Model for recordings (optional, can be bigger and slower)</label><input type="text" id="sfMR" class="lyrform-in" style="width:100%" list="smML" placeholder="C:\whisper.cpp\models\ggml-large-v3-turbo.bin"></div>
+     <div><label class="l">Turn speech into words with</label><select id="sfStt" class="sel"><option value="local">This computer (Whisper: free, works offline)</option><option value="deepgram">Deepgram (online: most accurate)</option></select></div>
+     <div id="dgPane" class="hide"><div class="two"><div><label class="l">Deepgram key <span id="sfDKeyS" class="kbd"></span></label><input type="password" id="sfDK" class="lyrform-in" style="width:100%" autocomplete="off" placeholder="paste to set"></div>
+      <div><label class="l">Deepgram model</label><input type="text" id="sfDM" class="lyrform-in" style="width:100%" placeholder="nova-3"></div></div>
+      <p class="kbd" style="margin-top:6px">The sound is sent over the internet to Deepgram while you listen or upload a recording. Nothing is sent when it is switched to This computer. Whisper and ffmpeg below are not needed.</p></div>
+     <div class="row"><button class="btn sm" id="smCheck">Check</button><span id="smFinding" class="kbd"></span></div>
+     <div class="row lcl"><button class="btn sm" id="smFind">Find them for me</button></div>
+     <div class="lcl"><label class="l">Whisper program (whisper-cli.exe)</label><input type="text" id="sfW" class="lyrform-in" style="width:100%" list="smWL" placeholder="C:\whisper.cpp\build\bin\Release\whisper-cli.exe"><datalist id="smWL"></datalist></div>
+     <div class="lcl"><label class="l">Whisper model file (ggml-*.bin)</label><input type="text" id="sfM" class="lyrform-in" style="width:100%" list="smML" placeholder="C:\whisper.cpp\models\ggml-small.en.bin"><datalist id="smML"></datalist><p class="kbd" id="smTip" style="margin-top:4px"></p></div>
+     <div class="lcl"><label class="l">Model for recordings (optional, can be bigger and slower)</label><input type="text" id="sfMR" class="lyrform-in" style="width:100%" list="smML" placeholder="C:\whisper.cpp\models\ggml-large-v3-turbo.bin"></div>
      <div><label class="l">Words to help it spell right (names, places, church terms)</label><textarea id="sfV" rows="3" class="lyrform-in" style="width:100%" placeholder="Pastor Adeyemi, Lagos, Bethel, Hallelujah, Deuteronomy"></textarea></div>
      <div><label class="l">How quickly words appear</label><select id="sfSpeed" class="sel"><option value="fast">Fast: 3 to 8 seconds (best for scripture)</option><option value="balanced">Balanced: 6 to 15 seconds</option><option value="careful">Careful: 10 to 25 seconds (most accurate)</option></select>
      </div>
-     <div><label class="l">ffmpeg (only needed for recordings)</label><input type="text" id="sfF" class="lyrform-in" style="width:100%" list="smFL" placeholder="C:\ffmpeg\bin\ffmpeg.exe"><datalist id="smFL"></datalist></div>
+     <div class="lcl"><label class="l">ffmpeg (only needed for recordings)</label><input type="text" id="sfF" class="lyrform-in" style="width:100%" list="smFL" placeholder="C:\ffmpeg\bin\ffmpeg.exe"><datalist id="smFL"></datalist></div>
      <div class="two"><div><label class="l">Language</label><input type="text" id="sfL" class="lyrform-in" style="width:100%" list="smLL"><datalist id="smLL"><option value="en"><option value="auto"><option value="es"><option value="fr"><option value="pt"><option value="de"></datalist></div>
-      <div><label class="l">Processor threads</label><input type="number" id="sfT" class="lyrform-in" style="width:100%" min="1" max="32"></div></div>
+      <div class="lcl"><label class="l">Processor threads</label><input type="number" id="sfT" class="lyrform-in" style="width:100%" min="1" max="32"></div></div>
      <label class="l" style="color:var(--ink)"><input type="checkbox" id="sfAI"> Use AI to flag quotes and write the notes</label>
      <div><label class="l">Write notes with</label><select id="sfProv" class="sel"><option value="claude">Claude (paid key)</option><option value="gemini">Gemini (free key)</option><option value="ollama">Ollama (free, on this computer)</option></select></div>
      <div id="pvClaude" class="two"><div><label class="l">Claude key <span id="sfKeyS" class="kbd"></span></label><input type="password" id="sfK" class="lyrform-in" style="width:100%" autocomplete="off" placeholder="paste to set"></div>
@@ -6592,7 +6710,7 @@ async function smDevices(){if(!navigator.mediaDevices||!navigator.mediaDevices.e
 function smFill(id,val){const e=$(id);if(document.activeElement!==e&&e.value!==String(val==null?'':val))e.value=val==null?'':val;}
 function smRender(){const d=SMD;if(!d)return;
   const key=JSON.stringify([d,SMP,SM.on]);if(key===SMKEY)return;SMKEY=key;
-  const c=d.cfg;smFill('#sfW',c.whisper);smFill('#sfM',c.model);smFill('#sfF',c.ffmpeg);smFill('#sfL',c.lang);smFill('#sfT',c.threads);smFill('#sfC',c.claude);smFill('#sfV',c.vocab);smFill('#sfMR',c.model_rec);$('#sfSpeed').value=c.speed||'fast';{const m=(c.model||'').toLowerCase();$('#smTip').textContent=!m?'':m.includes('tiny')?'This is the smallest model: fast, but many mistakes. Use small.en or medium.en.':m.includes('base')?'A small model: expect mistakes on names and fast speech. small.en or medium.en are much more accurate.':m.includes('turbo')?'The best choice: close to the most accurate model and much faster than the other large ones.':m.includes('small')?'A good balance for live use.':(m.includes('medium')||m.includes('large'))?'Very accurate, but needs a fast computer to keep up live.':'';}$('#sfAI').checked=!!c.use_ai;$('#sfKeyS').textContent=c.has_key?'(a key is saved)':'(none yet)';$('#sfGKeyS').textContent=c.has_gkey?'(a key is saved)':'(none yet)';smFill('#sfGM',c.gmodel);smFill('#sfOM',c.omodel);smFill('#sfOU',c.ourl);if(document.activeElement.id!=='sfProv')$('#sfProv').value=c.ai||'claude';pvShow();
+  const c=d.cfg;smFill('#sfW',c.whisper);smFill('#sfM',c.model);smFill('#sfF',c.ffmpeg);smFill('#sfL',c.lang);smFill('#sfT',c.threads);smFill('#sfC',c.claude);smFill('#sfV',c.vocab);smFill('#sfMR',c.model_rec);$('#sfSpeed').value=c.speed||'fast';{const m=(c.model||'').toLowerCase();$('#smTip').textContent=!m?'':m.includes('tiny')?'This is the smallest model: fast, but many mistakes. Use small.en or medium.en.':m.includes('base')?'A small model: expect mistakes on names and fast speech. small.en or medium.en are much more accurate.':m.includes('turbo')?'The best choice: close to the most accurate model and much faster than the other large ones.':m.includes('small')?'A good balance for live use.':(m.includes('medium')||m.includes('large'))?'Very accurate, but needs a fast computer to keep up live.':'';}$('#sfAI').checked=!!c.use_ai;if(document.activeElement.id!=='sfStt')$('#sfStt').value=c.stt||'local';$('#sfDKeyS').textContent=c.has_dgkey?'(a key is saved)':'(none yet)';smFill('#sfDM',c.dgmodel);sttShow();$('#sfKeyS').textContent=c.has_key?'(a key is saved)':'(none yet)';$('#sfGKeyS').textContent=c.has_gkey?'(a key is saved)':'(none yet)';smFill('#sfGM',c.gmodel);smFill('#sfOM',c.omodel);smFill('#sfOU',c.ourl);if(document.activeElement.id!=='sfProv')$('#sfProv').value=c.ai||'claude';pvShow();
   const lst=(id,a)=>{$(id).innerHTML=(a||[]).map(p=>`<option value="${esc(p)}">`).join('');};lst('#smWL',d.found&&d.found.whisper);lst('#smML',d.found&&d.found.model);lst('#smFL',d.found&&d.found.ffmpeg);
   $('#smFinding').textContent=d.finding?'Searching this computer\u2026 (up to 30 seconds)':(d.found?'Found '+d.found.whisper.length+' whisper, '+d.found.model.length+' model, '+d.found.ffmpeg.length+' ffmpeg.':'');
   $('#smCheckOut').innerHTML=(d.check||[]).map(x=>`<div>${x.ok?'<span style="color:#3ecf8e">\u2713</span>':'<span style="color:#ef5350">\u2717</span>'} <b>${esc(x.label)}</b> \u00b7 ${esc(x.msg)}</div>`).join('');
@@ -6651,6 +6769,8 @@ $$('#smTabs button').forEach(b=>b.onclick=()=>{SMP=b.dataset.p;SMKEY='';try{getS
 const smCfg=(o)=>api('/api/sermon/settings',o);let smT=null;
 [['#sfMR','model_rec'],['#sfV','vocab'],['#sfW','whisper'],['#sfM','model'],['#sfF','ffmpeg'],['#sfL','lang'],['#sfT','threads'],['#sfC','claude']].forEach(([id,k])=>$(id).oninput=()=>{clearTimeout(smT);smT=setTimeout(()=>smCfg({[k]:$(id).value}),500);});
 const PVH={claude:'The key is kept in a file on this computer and is only sent to Claude.',gemini:'Get a free key at aistudio.google.com (sign in, press Get API key). Free keys have daily limits, which is plenty for one sermon. Google may use content sent on the free tier to improve its products.',ollama:'Install Ollama from ollama.com, then in a Command Prompt run:  ollama pull llama3.2:3b . Nothing leaves this computer. It starts after you press Stop, reads the sermon in small sections and can take several minutes. Close other programs first.'};
+function sttShow(){const dg=$('#sfStt').value==='deepgram';$('#dgPane').classList.toggle('hide',!dg);$$('#smSetup .lcl').forEach(e=>e.classList.toggle('hide',dg));}
+$('#sfStt').onchange=e=>{sttShow();smCfg({stt:e.target.value});};$('#sfDK').onchange=e=>{smCfg({dgkey:e.target.value}).then(()=>{e.target.value='';});};$('#sfDM').onchange=e=>smCfg({dgmodel:e.target.value});
 function pvShow(){const v=$('#sfProv').value;$('#pvClaude').classList.toggle('hide',v!=='claude');$('#pvGemini').classList.toggle('hide',v!=='gemini');$('#pvOllama').classList.toggle('hide',v!=='ollama');$('#pvHelp').textContent=PVH[v]+' Without any AI, quotes are flagged with simple checks on this computer only.';}
 $('#sfProv').onchange=e=>{pvShow();smCfg({ai:e.target.value});};$('#sfGK').onchange=e=>{smCfg({gkey:e.target.value}).then(()=>{e.target.value='';});};$('#sfGM').onchange=e=>smCfg({gmodel:e.target.value});$('#sfOM').onchange=e=>smCfg({omodel:e.target.value});$('#sfOU').onchange=e=>smCfg({ourl:e.target.value});
 $('#sfSpeed').onchange=e=>smCfg({speed:e.target.value});$('#sfAI').onchange=e=>smCfg({use_ai:e.target.checked});$('#sfK').onchange=e=>{smCfg({apikey:e.target.value}).then(()=>{e.target.value='';});};

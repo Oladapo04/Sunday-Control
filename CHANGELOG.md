@@ -1,7 +1,8 @@
 # Changelog
 
-## 1.4.1
+## 1.4.2
 
+* New: **Deepgram** as an online way to turn speech into words, for the live microphone and for recordings (Settings -> Sermon -> Turn speech into words with). It is much more accurate than Whisper on a small computer. Your key stays on your computer, the Whisper files and ffmpeg are not needed, and your list of names and the Bible book names are sent to it as hints. Whisper on this computer is still the default and works offline.
 * The new logo is now built into the program, so the taskbar and window icon always show it (an old icon file can no longer override it). The app also gets its own taskbar identity on Windows.
 * New logo: a sun rising over a sound-desk fader. It is the app icon, the installer icon, the tab icon and the logo in the top corner.
 * New: a five-second opening screen with the logo when the app starts. A fader slides along the bottom while it loads. Click or press any key to skip it, or turn it off in Settings -> General.
