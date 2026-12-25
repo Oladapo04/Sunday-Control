@@ -47,7 +47,7 @@ import urllib.parse
 import urllib.request
 from urllib.parse import parse_qs, quote, urlparse
 
-APP_VERSION = "1.4.3"
+APP_VERSION = "1.4.4"
 _DATA_ROOT = os.environ.get("APPDATA") or os.path.join(os.path.expanduser("~"), ".config")
 APP_DIR = os.path.join(_DATA_ROOT, "Sunday Control")
 _OLD_DIR = os.path.join(_DATA_ROOT, "CHOP Generator", "Sunday Control")      # where earlier versions kept their files
@@ -764,6 +764,7 @@ def media_cleanup():
 
 # ---- lower thirds: a name / title bar over the Output screen ------------------
 LT = {"on": False, "l1": "", "l2": "", "id": "", "n": 0}
+STAGEMSG = {"text": "", "n": 0}                       # a short message for the minister's stage screen
 LT_DEF = {"items": [], "style": "bar", "accent": "#6d5dfc", "pos": "left", "vpos": "bottom", "edge": 7, "size": 100, "hold": 8}
 
 
@@ -842,6 +843,15 @@ def api_lt_show(req):
             t = threading.Timer(hold, _lt_auto, args=(LT["n"],))
             t.daemon = True
             t.start()
+        bump()
+    return {"ok": True}
+
+
+def api_stagemsg(req):
+    text = " ".join(str(req.get("text") or "").split())[:140]
+    with LOCK:
+        STAGEMSG["text"] = text
+        STAGEMSG["n"] += 1
         bump()
     return {"ok": True}
 
@@ -2400,7 +2410,7 @@ DISPLAY_KEY = _display_key()
 def snapshot(role):
     with LOCK:
         snap = {"v": VER[0], "now": time.time(), "live": dict(LIVE), "queue": list(QUEUE),
-                "camstat": dict(CAMSTAT), "qv": QV[0], "sv": SV[0], "timer": dict(TIMER), "runsheet": dict(RUNSHEET), "settings": dict(SETTINGS), "ffok": bool(ffmpeg_path()), "update": update_public(), "lt": dict(LT), "tk": dict(TK), "heard": [dict(x) for x in HEARD[:12]], "recent": list(RECENT), "pp": pp_public(), "events": list(EVENTS),
+                "camstat": dict(CAMSTAT), "qv": QV[0], "sv": SV[0], "timer": dict(TIMER), "runsheet": dict(RUNSHEET), "settings": dict(SETTINGS), "ffok": bool(ffmpeg_path()), "update": update_public(), "lt": dict(LT), "tk": dict(TK), "smsg": dict(STAGEMSG), "heard": [dict(x) for x in HEARD[:12]], "recent": list(RECENT), "pp": pp_public(), "events": list(EVENTS),
                 "bible": {"loaded": BIBLE.loaded, "name": BIBLE.abbr or BIBLE.name, "verses": BIBLE.count, "books": len(BIBLE.books),
                           "active": ACTIVE["id"], "compare": ACTIVE["compare"],
                           "versions": [{"id": x.id, "abbr": x.abbr, "name": x.name, "verses": x.count, "books": len(x.books)}
@@ -4905,7 +4915,7 @@ def api_restore_dismiss(req):
 MASTER_POST = {"/api/lookup": api_lookup, "/api/show": api_show, "/api/queue/add": api_queue_add,
                "/api/queue/edit": api_queue_edit, "/api/step": api_step, "/api/display": api_display,
                "/api/scale": api_scale, "/api/settings": api_settings, "/api/goto": api_goto, "/api/pp": api_pp, "/api/search": api_search,
-               "/api/board": api_board, "/api/bgvideo": api_bgvideo, "/api/update": api_update, "/api/layout": api_layout, "/api/lt/save": api_lt_save, "/api/lt/delete": api_lt_delete, "/api/lt/show": api_lt_show, "/api/lt/hide": api_lt_hide, "/api/lt/style": api_lt_style, "/api/heard/act": api_heard_act, "/api/heard/set": api_heard_set, "/api/heard/try": api_heard_try, "/api/heard/clear": api_heard_clear, "/api/tk/save": api_tk_save, "/api/tk/delete": api_tk_delete, "/api/tk/show": api_tk_show, "/api/tk/hide": api_tk_hide, "/api/tk/style": api_tk_style, "/api/media/convert": api_media_convert, "/api/sermon/get": api_sermon_get, "/api/sermon/settings": api_sermon_settings, "/api/sermon/find": api_sermon_find, "/api/sermon/check": api_sermon_check, "/api/sermon/mic": api_sermon_mic, "/api/sermon/clear": api_sermon_clear, "/api/sermon/dismiss": api_sermon_dismiss, "/api/sermon/send": api_sermon_send, "/api/sermon/note": api_sermon_note, "/api/quote/add": api_quote_add, "/api/quote/list": api_quote_list, "/api/quote/edit": api_quote_edit, "/api/quote/show": api_quote_show, "/api/quote/ppclear": api_quote_ppclear, "/api/cam": api_cam, "/api/cam/report": api_cam_report, "/api/song/list": api_song_list, "/api/song/save": api_song_save, "/api/song/delete": api_song_delete, "/api/song/setlist": api_song_setlist, "/api/deck/list": api_deck_list, "/api/deck/save": api_deck_save, "/api/deck/delete": api_deck_delete, "/api/deck/show": api_deck_show, "/api/media/rename": api_media_rename, "/api/media/order": api_media_order, "/api/media/delete": api_media_delete, "/api/media/show": api_media_show, "/api/media/ctl": api_media_ctl, "/api/theme/save": api_theme_save, "/api/theme/delete": api_theme_delete, "/api/plan/clear": api_plan_clear, "/api/plan/preview": api_plan_preview, "/api/plan/apply": api_plan_apply, "/api/bible/set": api_bible_set, "/api/bible/remove": api_bible_remove, "/api/extract": api_extract, "/api/runsheet": api_runsheet,
+               "/api/board": api_board, "/api/bgvideo": api_bgvideo, "/api/update": api_update, "/api/layout": api_layout, "/api/lt/save": api_lt_save, "/api/lt/delete": api_lt_delete, "/api/lt/show": api_lt_show, "/api/lt/hide": api_lt_hide, "/api/stagemsg": api_stagemsg, "/api/lt/style": api_lt_style, "/api/heard/act": api_heard_act, "/api/heard/set": api_heard_set, "/api/heard/try": api_heard_try, "/api/heard/clear": api_heard_clear, "/api/tk/save": api_tk_save, "/api/tk/delete": api_tk_delete, "/api/tk/show": api_tk_show, "/api/tk/hide": api_tk_hide, "/api/tk/style": api_tk_style, "/api/media/convert": api_media_convert, "/api/sermon/get": api_sermon_get, "/api/sermon/settings": api_sermon_settings, "/api/sermon/find": api_sermon_find, "/api/sermon/check": api_sermon_check, "/api/sermon/mic": api_sermon_mic, "/api/sermon/clear": api_sermon_clear, "/api/sermon/dismiss": api_sermon_dismiss, "/api/sermon/send": api_sermon_send, "/api/sermon/note": api_sermon_note, "/api/quote/add": api_quote_add, "/api/quote/list": api_quote_list, "/api/quote/edit": api_quote_edit, "/api/quote/show": api_quote_show, "/api/quote/ppclear": api_quote_ppclear, "/api/cam": api_cam, "/api/cam/report": api_cam_report, "/api/song/list": api_song_list, "/api/song/save": api_song_save, "/api/song/delete": api_song_delete, "/api/song/setlist": api_song_setlist, "/api/deck/list": api_deck_list, "/api/deck/save": api_deck_save, "/api/deck/delete": api_deck_delete, "/api/deck/show": api_deck_show, "/api/media/rename": api_media_rename, "/api/media/order": api_media_order, "/api/media/delete": api_media_delete, "/api/media/show": api_media_show, "/api/media/ctl": api_media_ctl, "/api/theme/save": api_theme_save, "/api/theme/delete": api_theme_delete, "/api/plan/clear": api_plan_clear, "/api/plan/preview": api_plan_preview, "/api/plan/apply": api_plan_apply, "/api/bible/set": api_bible_set, "/api/bible/remove": api_bible_remove, "/api/extract": api_extract, "/api/runsheet": api_runsheet,
                "/api/timer": api_timer, "/api/lan": api_lan,
                "/api/preflight": api_preflight, "/api/backup/export": api_backup_export, "/api/backup/import": api_backup_import, "/api/backup/list": api_backup_list,
                "/api/backup/restore": api_backup_restore, "/api/restore/do": api_restore_do, "/api/restore/dismiss": api_restore_dismiss}
@@ -5806,29 +5816,54 @@ function fs(){if(window.pywebview&&pywebview.api&&pywebview.api.toggle_fullscree
 if(!preview){addEventListener('dblclick',fs);addEventListener('keydown',e=>{if(e.key==='f'||e.key==='F')fs();});}
 </script></body></html>"""
 
-PAGE_STAGE = r"""<!DOCTYPE html><html><head><meta charset="utf-8"><title>Service timer</title>
+PAGE_STAGE = r"""<!DOCTYPE html><html><head><meta charset="utf-8"><title>Stage screen</title>
 <style>
 html,body{margin:0;height:100%;background:#0b0d12;color:#fff;font-family:"Segoe UI",system-ui,Arial,sans-serif;overflow:hidden;cursor:none}
-#w{height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2vh;text-align:center;padding:3vmin}
-#clock{font-size:9vmin;opacity:.8;font-variant-numeric:tabular-nums}
-#title{font-size:8vmin;font-weight:700;line-height:1.1;max-width:92vw}
-#count{font-size:26vmin;font-weight:800;line-height:1;font-variant-numeric:tabular-nums}
-#count.ok{color:#5fd09a}#count.low{color:#f0c35a}#count.over{color:#ff6b61}
-#next{font-size:4.6vmin;opacity:.75}#status{font-size:4vmin;opacity:.9}
-</style></head><body><div id="w"><div id="clock"></div><div id="title"></div><div id="count"></div><div id="status"></div><div id="next"></div></div>
+#w{height:100%;display:grid;grid-template-rows:auto 1fr auto;gap:2vmin;padding:3vmin;box-sizing:border-box}
+#top{display:flex;align-items:flex-end;justify-content:space-between;gap:3vmin}
+#tl{min-width:0}#clock{font-size:7vmin;opacity:.85;font-variant-numeric:tabular-nums;line-height:1}
+#title{font-size:4.6vmin;font-weight:700;line-height:1.15;margin-top:1vmin;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:60vw}
+#tr{text-align:right}#count{font-size:17vmin;font-weight:800;line-height:.9;font-variant-numeric:tabular-nums}
+#count.ok{color:#5fd09a}#count.low{color:#f0c35a}#count.over{color:#ff6b61}#status{font-size:2.6vmin;opacity:.8;margin-top:1vmin}
+#mid{min-height:0;display:flex;flex-direction:column;justify-content:center;border-top:.3vmin solid #232a3b;border-bottom:.3vmin solid #232a3b;padding:2vmin 0;overflow:hidden}
+#ref{font-size:3.6vmin;font-weight:700;color:#f0c35a;margin-bottom:1.2vmin}
+#txt{font-size:7vmin;line-height:1.22;font-weight:500;overflow:hidden}
+#txt.none{opacity:.35;font-size:4vmin}
+#nx{font-size:3.4vmin;opacity:.8;min-height:4vmin}#nx b{color:#9fb0ff;font-weight:600}
+#msg{position:fixed;left:0;right:0;top:0;bottom:0;display:none;align-items:center;justify-content:center;text-align:center;background:#f0c35a;color:#1a1204;font-weight:800;font-size:12vmin;line-height:1.1;padding:4vmin;z-index:9}
+#msg.on{display:flex}
+</style></head><body><div id="w"><div id="top"><div id="tl"><div id="clock"></div><div id="title"></div></div><div id="tr"><div id="count"></div><div id="status"></div></div></div>
+<div id="mid"><div id="ref"></div><div id="txt" class="none">Nothing on the screen</div></div><div id="nx"></div></div><div id="msg"></div>
 <script>
 __COMMON__
+function fit(){const m=$('#mid'),t=$('#txt');if(t.className==='none')return;const ref=$('#ref');
+  const avail=m.clientHeight-ref.offsetHeight-parseFloat(getComputedStyle(ref).marginBottom)-2*parseFloat(getComputedStyle(m).paddingTop);
+  let lo=14,hi=Math.min(innerWidth,innerHeight)*0.12,best=lo;
+  for(let k=0;k<12;k++){const mid=(lo+hi)/2;t.style.fontSize=mid+'px';if(t.scrollHeight<=avail){best=mid;lo=mid;}else hi=mid;}
+  t.style.fontSize=best+'px';}
+var LASTK='';
 function draw(){
   if(!ST)return;const now=nowMs();$('#clock').textContent=fmtClock(now);const I=timerInfo(ST,now);
-  const c=$('#count'),title=$('#title'),next=$('#next'),status=$('#status');
-  if(!I.items.length){title.textContent='No order of service yet';c.textContent='';status.textContent='';next.textContent='';return;}
-  if(!I.started){title.textContent='Service not started';c.textContent='';status.textContent=I.items.length+' items ready';next.textContent='First: '+I.items[0].title;return;}
-  if(I.finished){title.textContent='End of service';c.textContent='';status.textContent='';next.textContent='';return;}
-  title.textContent=I.cur.title;c.textContent=fmtDur(I.remaining);
-  c.className=I.remaining<0?'over':(I.remaining<60?'low':'ok');
-  status.textContent=behindText(I.behind)+'  \u00b7  ends about '+fmtHM(I.endEst);
-  next.textContent=I.next?('Next: '+I.next.title):'Last item';
+  const c=$('#count'),title=$('#title'),nx=$('#nx'),status=$('#status');
+  let next='';
+  if(!I.items.length){title.textContent='';c.textContent='';status.textContent='';}
+  else if(!I.started){title.textContent='Service not started';c.textContent='';status.textContent=I.items.length+' items ready';next='First: '+I.items[0].title;}
+  else if(I.finished){title.textContent='End of service';c.textContent='';status.textContent='';}
+  else{title.textContent=I.cur.title;c.textContent=fmtDur(I.remaining);c.className=I.remaining<0?'over':(I.remaining<60?'low':'ok');
+    status.textContent=behindText(I.behind)+'  \u00b7  ends about '+fmtHM(I.endEst);next=I.next?('Next item: '+I.next.title):'Last item';}
+  const L=ST.live||{},q=ST.queue||[];let ref='',body='',k='';
+  if(L.mode==='scripture'&&L.text&&L.text.length){ref=L.label||'';body=L.text.map(v=>(L.text.length>1?v.n+' ':'')+v.t).join(' ');}
+  else if(L.mode==='slide'&&L.slide){ref=(L.slide.deckname||'')+(L.slide.label?' \u00b7 '+L.slide.label:'');body=L.slide.text||'';}
+  else if(L.mode==='media'&&L.media){ref='Media';body=L.media.name||'';}
+  else if(L.mode==='black'){body='';}
+  const t=$('#txt');k=ref+'|'+body;
+  if(body){t.className='';if(k!==LASTK){t.textContent=body;$('#ref').textContent=ref;LASTK=k;requestAnimationFrame(fit);}}
+  else{if(LASTK!=='none'){t.className='none';t.style.fontSize='';t.textContent=L.mode==='black'?'Screen is black':'Nothing on the screen';$('#ref').textContent='';LASTK='none';}}
+  const qi=q.findIndex(x=>x.id===L.qid),nq=qi>=0?q[qi+1]:(L.mode==='scripture'?null:q[0]);
+  if(nq)nx.innerHTML='<b>Next verse:</b> '+esc(nq.label)+(next?'   &nbsp;\u00b7&nbsp;   '+esc(next):'');else nx.textContent=next;
+  const sm=(ST.smsg&&ST.smsg.text)||'',mb=$('#msg');if(sm){if(mb.textContent!==sm)mb.textContent=sm;mb.className='on';}else mb.className='';
 }
+addEventListener('resize',()=>{LASTK='';});
 startPoll(()=>draw());setInterval(draw,250);
 </script></body></html>"""
 
@@ -6385,7 +6420,7 @@ dialog::backdrop{background:rgba(6,7,9,.66);backdrop-filter:blur(2px)}
   <span class="chip" id="chipBible"><i></i><span>No Bible loaded</span></span><span class="chip warn" id="chipPP" style="cursor:pointer" title="ProPresenter connection"><i></i><span>ProPresenter: not set up</span></span><span class="chip" id="chipPre" style="cursor:pointer" title="Check everything before the service"><i></i><span>Pre-service check</span></span><span class="chip t" id="chipClock"></span><span class="chip t hide" id="chipTimer"></span><span class="chip hide" id="chipAir" style="background:rgba(255,59,78,.18);border-color:var(--live);color:var(--ink)"><i style="background:var(--live)"></i><span>ON AIR</span></span><span class="chip warn hide" id="chipReh"><i></i><span>REHEARSAL &mdash; nothing is sent</span></span></div>
 </header>
 <div class="updbar hide" id="updBar"></div><div class="hearbar hide" id="hearBar"></div><div class="hearbar hide" id="rsBar"></div></div>
-<nav class="maintabs" id="mainTabs"><button data-v="scr" class="on">&#128214; Scripture</button><button data-v="tim">&#9201; Timer</button><button data-v="pp">&#127899; ProPresenter</button><button data-v="sld">&#127902; Slides</button><button data-v="lyr">&#127925; Lyrics</button><button data-v="cam">&#127909; Camera</button><button data-v="sm">&#127908; Sermon</button><button data-v="qt">&#128172; Quotes</button><button data-v="lt">&#127991; Lower thirds</button><button data-v="med">&#128444; Media</button><div class="acts"><button class="btn" id="openout" title="Open the Output screen for the projector">&#9635; Output</button><button class="btn" id="openstage" title="Timer screen">&#9201; Timer screen</button>
+<nav class="maintabs" id="mainTabs"><button data-v="scr" class="on">&#128214; Scripture</button><button data-v="tim">&#9201; Timer</button><button data-v="pp">&#127899; ProPresenter</button><button data-v="sld">&#127902; Slides</button><button data-v="lyr">&#127925; Lyrics</button><button data-v="cam">&#127909; Camera</button><button data-v="sm">&#127908; Sermon</button><button data-v="qt">&#128172; Quotes</button><button data-v="lt">&#127991; Lower thirds</button><button data-v="med">&#128444; Media</button><div class="acts"><button class="btn" id="openout" title="Open the Output screen for the projector">&#9635; Output</button><button class="btn" id="openstage" title="A screen for the minister: clock, timer, the verse on screen, what is next and your messages">&#9201; Stage screen</button>
   <button class="btn" id="remotebtn" title="Phone remote">&#128241; Phone</button><button class="btn" id="planbtn" title="Plan a service from your Word files">&#128203; Plan</button><button class="btn" id="layReset" title="Put the Scripture panels back to their normal sizes">&#8634;</button><button class="btn" id="setbtn" title="Settings">&#9881; Settings</button><button class="btn" id="themeBtn" title="Dark / light">&#9788;</button><button class="btn" id="quit" title="Quit Sunday Control">Quit</button></div></nav>
 <div class="shell"><div class="views">
 <div class="view" id="v-scr"><div class="cols">
@@ -6407,7 +6442,10 @@ dialog::backdrop{background:rgba(6,7,9,.66);backdrop-filter:blur(2px)}
    <div class="row" style="margin:10px 0"><button class="btn pri" id="tstart">Start service</button><button class="btn" id="tnext">Next item &#8250;</button><button class="btn sm" id="tprev">&#8249;</button></div>
    <div class="row" style="margin-bottom:8px"><button class="btn sm" id="tminus">&minus;1 min</button><button class="btn sm" id="tplus">+1 min</button><button class="btn sm" id="treset">Reset</button></div>
    <div style="margin-bottom:6px"><label class="kbd"><input type="checkbox" id="tAuto" checked> Run each item&rsquo;s actions automatically</label><br><label class="kbd"><input type="checkbox" id="tRehearse"> Rehearsal &mdash; show what would happen, send nothing</label><br><label class="kbd"><input type="checkbox" id="tStage"> Send time warnings to the stage screens (5, 2 and 1 minute, time up)</label></div>
-   </div></section></div><div class="col"><section class="panel grow"><div class="ph"><h2>Order of service</h2></div><div class="pb"><div id="tlist"></div><div id="tevents" style="margin-top:8px"></div><div class="row" style="margin-top:10px"><button class="btn" id="editrs">Edit order of service</button></div></div></section></div></div></div>
+   <div class="stmsg" style="margin-top:12px;border-top:1px solid var(--line,#2a3147);padding-top:10px"><div class="kbd" style="margin-bottom:6px">Message for the minister&rsquo;s stage screen</div>
+   <div class="row"><input type="text" id="smsgIn" maxlength="140" placeholder="e.g. 5 minutes left" style="flex:1;min-width:0"><button class="btn pri sm" id="smsgSend">Send</button><button class="btn sm" id="smsgClr">Clear</button></div>
+   <div class="row" style="margin-top:6px;flex-wrap:wrap"><button class="btn sm smq">5 minutes left</button><button class="btn sm smq">1 minute left</button><button class="btn sm smq">Wrap up</button><button class="btn sm smq">Slow down</button><button class="btn sm smq">Come to the front</button></div><div class="kbd" id="smsgNow" style="margin-top:6px;min-height:16px"></div></div>
+</div></section></div><div class="col"><section class="panel grow"><div class="ph"><h2>Order of service</h2></div><div class="pb"><div id="tlist"></div><div id="tevents" style="margin-top:8px"></div><div class="row" style="margin-top:10px"><button class="btn" id="editrs">Edit order of service</button></div></div></section></div></div></div>
 <div class="view hide" id="v-pp"><div class="cols2 pp"><div class="col"><section class="panel"><div class="ph"><h2>ProPresenter</h2><span class="kbd" id="ppState"></span></div><div class="pb">
    <div class="ppnow"><small>On the ProPresenter screen</small><div class="t" id="ppCur">&mdash;</div><small>Next</small><div class="t" id="ppNext">&mdash;</div><div class="kbd" id="ppPres"></div></div>
    <div class="row"><button class="btn" id="ppPrev">&#8249; Slide</button><button class="btn pri" id="ppNextBtn">Slide &#8250;</button></div>
@@ -6785,7 +6823,10 @@ addEventListener('keydown',e=>{
 document.addEventListener('click',e=>{const b=e.target.closest&&e.target.closest('button');if(b&&!b.closest('dialog'))b.blur();},true);
 const openWin=(p,n,title,w,h)=>{if(window.pywebview&&pywebview.api&&pywebview.api.open_window)pywebview.api.open_window(p,title,w,h);else window.open(p,n,'width='+w+',height='+h);};
 $('#openout').onclick=()=>openWin('/output?t='+T,'sunday_output','Sunday Control - Output',1100,640);
-$('#openstage').onclick=()=>openWin('/stage?t='+T,'sunday_stage','Sunday Control - Timer screen',900,600);
+(function(){const inp=$('#smsgIn');const send=t=>{api('/api/stagemsg',{text:t});};
+  $('#smsgSend').onclick=()=>{send(inp.value);inp.value='';};inp.addEventListener('keydown',e=>{if(e.key==='Enter'){send(inp.value);inp.value='';}});
+  $('#smsgClr').onclick=()=>send('');document.querySelectorAll('.smq').forEach(b=>b.onclick=()=>send(b.textContent));})();
+$('#openstage').onclick=()=>openWin('/stage?t='+T,'sunday_stage','Sunday Control - Stage screen',1000,640);
 $('#pvf').src='/output?preview=1&t='+T;
 $('#quit').onclick=async()=>{if(confirm('Close Sunday Control? The output screen will go blank.')){await fetch('/api/quit?t='+T,{method:'POST',headers:{'X-Token':T}}).catch(()=>{});document.body.innerHTML='<p style="padding:40px;font-size:18px">Closed. You can close this tab.</p>';}};
 /* ---------- bible loading, settings, phone ---------- */
@@ -6875,6 +6916,7 @@ $('#treset').onclick=()=>{if(confirm('Reset the timer?'))tcmd('reset');};
 function drawTimer(){
   if(!ST)return;const now=nowMs(),I=timerInfo(ST,now),items=I.items;
   $('#chipClock').textContent=fmtDate(now)+'  \u00b7  '+fmtClock(now);
+  {const m=(ST.smsg&&ST.smsg.text)||'';const e=$('#smsgNow');if(e)e.textContent=m?('On the stage screen now: '+m):'';}
   $('#tsub').textContent=items.length?(items.length+' items'):'no order of service yet';
   const running=I.started&&!I.finished;$('#tbig').classList.toggle('hide',!running);$('#chipTimer').classList.toggle('hide',!running);
   if(running){$('#ttitle').textContent=I.cur.title;$('#big').textContent=fmtDur(I.remaining);
