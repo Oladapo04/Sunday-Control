@@ -3626,6 +3626,59 @@ def _covers(lb, book, c, v):
     return False
 
 
+def spoken_nav(text, ctx_refs=()):
+    """The speaker moves around the passage that is on screen: 'next verse', 'previous verse', 'go back a verse', 'verse 17', 'verses 4 to 7',
+    'chapter 5 verse 3' (no book name). Returns a label such as 'John 3:17' to open, or None."""
+    with LOCK:
+        if LIVE.get("mode") != "scripture" or not LIVE.get("book") or not LIVE.get("chapter") or not LIVE.get("verse"):
+            return None
+        book, c, v = LIVE["book"], LIVE["chapter"], LIVE["verse"]
+    tk = _speech_tokens(_accent_fix(text))
+    n = len(tk)
+    seen_v = {r[0][1] for _, r, _ in ctx_refs if r and r[0][1]} | {r[0][3] for _, r, _ in ctx_refs if r and r[0][3]}
+
+    def ok(ch, a, b):
+        try:
+            get_bible(ACTIVE["id"]).verses(book, [(ch, a, ch, b)])
+            return True
+        except ValueError:
+            return False
+
+    def lab(ch, a, b):
+        return _ref_label(book, [(ch, a, ch, b)])
+    for i, t in enumerate(tk):
+        if t[0] != "w":
+            continue
+        w = t[1]
+        nxt = tk[i + 1] if i + 1 < n else None
+        if w in ("verse", "versus") and i > 0 and tk[i - 1][0] == "w" and tk[i - 1][1] in ("next", "following"):
+            return lab(c, v + 1, v + 1) if ok(c, v + 1, v + 1) else (lab(c + 1, 1, 1) if ok(c + 1, 1, 1) else None)
+        if w in ("verse", "versus") and i > 0 and tk[i - 1][0] == "w" and tk[i - 1][1] in ("previous", "preceding"):
+            return lab(c, v - 1, v - 1) if v > 1 and ok(c, v - 1, v - 1) else None
+        if w in ("verse", "versus") and i > 0:                                      # "go back a verse", "back one verse"
+            k = i - 1
+            if tk[k] in (("w", "a"), ("n", 1)):
+                k -= 1
+            if k >= 0 and tk[k] == ("w", "back") and k < i - 1:
+                return lab(c, v - 1, v - 1) if v > 1 and ok(c, v - 1, v - 1) else None
+        ch, vi = c, None
+        if w == "chapter" and nxt and nxt[0] == "n" and i + 3 < n + 0 and tk[i + 2] in (("w", "verse"), ("w", "versus"), ("p", ":")) and tk[i + 3][0] == "n":
+            ch, vi = nxt[1], i + 3
+        elif w in ("verse", "verses", "versus") and nxt and nxt[0] == "n":
+            vi = i + 1
+        if vi is None:
+            continue
+        a = tk[vi][1]
+        b = a
+        if vi + 2 < n and (tk[vi + 1] in (("w", "to"), ("w", "through"), ("w", "thru"), ("p", "-"))) and tk[vi + 2][0] == "n" and tk[vi + 2][1] >= a:
+            b = tk[vi + 2][1]
+        if ch == c and (a in seen_v or (a == v and b == a)):
+            continue                                                                # already on it, or it belongs to a reference named in full
+        if ok(ch, a, b):
+            return lab(ch, a, b)
+    return None
+
+
 def heard_scan(text, prev=""):
     """Look at new words from the live microphone. Called after every transcribed piece; never raises."""
     if not BIBLE.loaded or not text:
@@ -3652,6 +3705,18 @@ def heard_scan(text, prev=""):
                     opened.append((label, snippet))
                 else:
                     _heard_add("ref", label, label, "", snippet, "ask")
+    if mode_ref != "off":
+        try:
+            if not spoken_refs(text):
+                nl = spoken_nav(text, spoken_refs(ctx))
+                if nl and not _heard_seen("n:" + nl, 1.5):
+                    if mode_ref == "auto":
+                        opened.append((nl, snippet))
+                    else:
+                        with LOCK:
+                            _heard_add("ref", nl, nl, "", snippet, "ask")
+        except Exception:                                                           # noqa: BLE001  never stop the listening
+            pass
     for label, snip in opened:
         try:
             api_show({"q": label})
