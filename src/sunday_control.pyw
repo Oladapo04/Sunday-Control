@@ -47,7 +47,7 @@ import urllib.parse
 import urllib.request
 from urllib.parse import parse_qs, quote, urlparse
 
-APP_VERSION = "1.4.7"
+APP_VERSION = "1.4.8"
 def _data_root():
     """Where the app keeps its files: %APPDATA% on Windows, Application Support on a Mac, ~/.config on Linux."""
     if os.environ.get("APPDATA"):
@@ -3858,21 +3858,21 @@ def _http_json(url, headers, body, timeout, who):
         raise ValueError(f"Could not reach {who}: " + str(e)[:120])
 
 
-def claude_call(system, user, max_tokens):
+def claude_call(system, user, max_tokens, timeout=90):
     base = os.environ.get("SUNDAY_API_BASE", "https://api.anthropic.com").rstrip("/")
     d = _http_json(base + "/v1/messages", {"x-api-key": SC["apikey"], "anthropic-version": "2023-06-01"},
                    {"model": SC["claude"] or "claude-sonnet-5-5", "max_tokens": max_tokens, "system": system,
-                    "messages": [{"role": "user", "content": user}]}, 90, "Claude")
+                    "messages": [{"role": "user", "content": user}]}, timeout, "Claude")
     return "".join(b.get("text", "") for b in d.get("content", []) if b.get("type") == "text")
 
 
-def gemini_call(system, user, max_tokens, as_json):
+def gemini_call(system, user, max_tokens, as_json, timeout=120):
     base = os.environ.get("SUNDAY_GEMINI_BASE", "https://generativelanguage.googleapis.com").rstrip("/")
     cfg = {"maxOutputTokens": max_tokens * 2 + 1500, "temperature": 0.3}
     if as_json:
         cfg["responseMimeType"] = "application/json"
     d = _http_json(f"{base}/v1beta/models/{SC['gmodel'] or 'gemini-flash-latest'}:generateContent", {"x-goog-api-key": SC["gkey"]},
-                   {"systemInstruction": {"parts": [{"text": system}]}, "contents": [{"role": "user", "parts": [{"text": user}]}], "generationConfig": cfg}, 120, "Gemini")
+                   {"systemInstruction": {"parts": [{"text": system}]}, "contents": [{"role": "user", "parts": [{"text": user}]}], "generationConfig": cfg}, timeout, "Gemini")
     c = (d.get("candidates") or [{}])[0]
     t = "".join(x.get("text", "") for x in (c.get("content") or {}).get("parts", []))
     if not t:
@@ -3890,13 +3890,13 @@ def ollama_call(system, user, max_tokens, as_json):
     return (d.get("message") or {}).get("content", "")
 
 
-def llm_call(system, user, max_tokens, as_json=False):
+def llm_call(system, user, max_tokens, as_json=False, timeout=None):
     p = SC.get("ai", "claude")
     if p == "gemini":
-        return gemini_call(system, user, max_tokens, as_json)
+        return gemini_call(system, user, max_tokens, as_json, timeout or 120)
     if p == "ollama":
         return ollama_call(system, user, max_tokens, as_json)
-    return claude_call(system, user, max_tokens)
+    return claude_call(system, user, max_tokens, timeout or 90)
 
 
 def _json_from(t):
@@ -4013,16 +4013,22 @@ def _note_worker():
         else:
             with LOCK:
                 full = _full_text()
-            note = llm_call(NOTE_SYS, full[-90000:], 4000).strip()
+            note = llm_call(NOTE_SYS, full[-90000:], 4000, timeout=300).strip()
     except ValueError as e:
         err = str(e)
+    except Exception as e:                                                     # noqa: BLE001  never leave the button stuck on "Writing the note..."
+        err = "Something went wrong while writing the note: " + str(e)[:150]
     with LOCK:
         SERMON["noting"] = False
         if note:
             SERMON["note"], SERMON["aerr"] = note, ""
             _sess_save()
         else:
-            SERMON["aerr"] = err or "No note came back."
+            e0 = (err or "No note came back.").strip()
+            SERMON["aerr"] = e0 + ("" if SERMON["note"] else ("" if e0[-1] in ".!?" else ".") + " Here is a plain note made without AI instead.")
+            if not SERMON["note"]:
+                SERMON["note"] = _local_note()
+                _sess_save()
         sbump()
 
 
@@ -7460,7 +7466,7 @@ function smTrans(d){const box=$('#smTrans'),near=box.scrollHeight-box.scrollTop-
 function smNotes(d){const a=d.a,box=$('#smNotes');
   box.innerHTML=(d.ai_on?'':'<p class="kbd">Choose Claude, Gemini or Ollama in Settings, Sermon tab, to get a written summary and the points as they are made. Until then the Flagged tab uses simple checks and <b>Make the final note</b> gives a plain outline.</p>')+
    (a.summary?`<h3 style="margin:6px 0">Summary so far</h3><p style="line-height:1.5">${esc(a.summary)}</p>`:'')+(a.points.length?`<h3 style="margin:10px 0 0">Points</h3><ol>${a.points.map(p=>`<li>${esc(p)}</li>`).join('')}</ol>`:'')+
-   `<div class="row"><button class="btn pri sm" id="smNote" ${d.noting||!d.segs.length?'disabled':''}>${d.noting?'Writing the note\u2026':'Make the final note'}</button>${d.note?'<button class="btn sm" id="smNoteCopy">Copy</button><button class="btn sm" id="smNoteDl">Download</button>':''}</div>`+(d.note?`<div class="nbox">${esc(d.note)}</div>`:'');
+   (d.aerr?`<p class="msg">${esc(d.aerr)}</p>`:'')+`<div class="row"><button class="btn pri sm" id="smNote" ${d.noting||!d.segs.length?'disabled':''}>${d.noting?'Writing the note\u2026':'Make the final note'}</button>${d.note?'<button class="btn sm" id="smNoteCopy">Copy</button><button class="btn sm" id="smNoteDl">Download</button>':''}</div>`+(d.note?`<div class="nbox">${esc(d.note)}</div>`:'');
   const n=$('#smNote');if(n)n.onclick=async()=>{const r=await api('/api/sermon/note',{});if(!r.ok)$('#smErr').textContent=r.error;};
   const cp=$('#smNoteCopy');if(cp)cp.onclick=async()=>{try{await navigator.clipboard.writeText(d.note);cp.textContent='Copied';}catch(e){}};const dl=$('#smNoteDl');if(dl)dl.onclick=()=>smDown(d.note,'sermon-notes.md');}
 /* listening: the page cuts the microphone into pieces at pauses and the app writes each one out */
