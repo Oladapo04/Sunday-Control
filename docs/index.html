@@ -44,8 +44,8 @@ code{background:#0f1322;border:1px solid var(--line);padding:1px 6px;border-radi
 <h1>Run Sunday's screens<br>without the stress.</h1>
 <p class="s">A free app for church media teams on Windows, Mac and Linux. Scripture, lyrics, slides, timers and sermon quotes, in its own window, <b>with no internet needed</b>. Works alongside ProPresenter.</p>
 <a class="btn" id="dl" href="https://github.com/Oladapo04/Sunday-Control/releases/latest/download/Sunday_Control_Setup.exe">Download for Windows</a><a class="btn2" id="rel" href="#versions">Older versions</a>
-<div class="small" style="margin-top:10px">Also for <a href="https://github.com/Oladapo04/Sunday-Control/releases/latest/download/Sunday_Control_Mac.zip">Mac</a> and <a href="https://github.com/Oladapo04/Sunday-Control/releases/latest/download/Sunday_Control_Linux.tar.gz">Linux</a> (new). <a href="https://github.com/Oladapo04/Sunday-Control#mac-new-apple-silicon">How to open them</a>.</div>
-<div class="small" id="ver">Windows 10 or 11, 64-bit &middot; free &middot; open source</div>
+<div class="small" style="margin-top:12px" id="oslinks">All downloads: <a id="dl-win" href="https://github.com/Oladapo04/Sunday-Control/releases/latest/download/Sunday_Control_Setup.exe">Windows</a> &middot; <a id="dl-mac" href="https://github.com/Oladapo04/Sunday-Control/releases/latest/download/Sunday_Control_Mac.zip">Mac (Apple Silicon)</a> &middot; <a id="dl-lin" href="https://github.com/Oladapo04/Sunday-Control/releases/latest/download/Sunday_Control_Linux.tar.gz">Linux (64-bit)</a> &middot; <a href="https://github.com/Oladapo04/Sunday-Control#mac-new-apple-silicon">How to open the Mac and Linux versions</a> (new)</div>
+<div class="small" id="ver">Windows 10 or 11, Mac (Apple Silicon) and Linux &middot; free &middot; open source</div>
 <div class="small">Free code signing provided by <a href="https://signpath.io/">SignPath.io</a>, certificate by <a href="https://signpath.org/">SignPath Foundation</a>.</div>
 <img class="shot" src="img/lyrics.jpg" alt="Sunday Control showing song lyrics, with a live preview of the output screen">
 </header>
@@ -95,10 +95,16 @@ code{background:#0f1322;border:1px solid var(--line);padding:1px 6px;border-radi
   function set(id,url){var e=document.getElementById(id);if(e)e.href=url}
   set('dl',base+'/releases/latest/download/Sunday_Control_Setup.exe');   // always the newest installer
   set('ghlink',base);set('issues',base+'/issues');
+  try{      // the big button offers the download for the visitor's own system
+    var pl=(navigator.userAgentData&&navigator.userAgentData.platform)||navigator.platform||'',ua=navigator.userAgent||'',os='Windows',id='dl-win';
+    if(/mac/i.test(pl)&&!/iphone|ipad/i.test(ua)){os='Mac';id='dl-mac';}
+    else if(/linux/i.test(pl)&&!/android/i.test(ua)){os='Linux';id='dl-lin';}
+    var dl=document.getElementById('dl');dl.href=base+'/releases/latest/download/'+document.getElementById(id).href.split('/').pop();dl.textContent='Download for '+os;
+  }catch(e){}
   try{
     fetch('https://api.github.com/repos/'+owner+'/'+repo+'/releases/latest').then(function(r){return r.ok?r.json():null}).then(function(j){
       if(!j)return;
-      document.getElementById('ver').textContent='Version '+String(j.tag_name||'').replace(/^v/,'')+' \u00b7 Windows 10 or 11, 64-bit \u00b7 free \u00b7 open source';
+      document.getElementById('ver').textContent='Version '+String(j.tag_name||'').replace(/^v/,'')+' \u00b7 free \u00b7 open source \u00b7 for Windows 10/11, Mac and Linux';
     }).catch(function(){});
   }catch(e){}
   // the list of every version, filled in from GitHub (built with textContent, never raw HTML)
