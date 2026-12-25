@@ -47,7 +47,7 @@ import urllib.parse
 import urllib.request
 from urllib.parse import parse_qs, quote, urlparse
 
-APP_VERSION = "1.4.2"
+APP_VERSION = "1.4.3"
 _DATA_ROOT = os.environ.get("APPDATA") or os.path.join(os.path.expanduser("~"), ".config")
 APP_DIR = os.path.join(_DATA_ROOT, "Sunday Control")
 _OLD_DIR = os.path.join(_DATA_ROOT, "CHOP Generator", "Sunday Control")      # where earlier versions kept their files
@@ -1570,7 +1570,7 @@ VER = [1]
 LAST_SEEN = [time.time()]
 
 DEFAULT_SETTINGS = {"theme": "dark", "font": "Segoe UI", "vnums": False, "maxch": 520, "align": "center", "view": "verse",
-                    "show_version": True, "splash": True, "themes": [], "media": [], "upd_check": True, "upd_skip": "", "lay_scr": "full", "lay_sly": "full", "hear_ref": "auto", "hear_txt": "ask", "lw_pos": "bottom", "lw_edge": 4, "lw_h": 20, "lw_op": 86, "lt_maxch": 200}
+                    "show_version": True, "splash": True, "setup_done": False, "last_backup": 0, "themes": [], "media": [], "upd_check": True, "upd_skip": "", "lay_scr": "full", "lay_sly": "full", "hear_ref": "auto", "hear_txt": "ask", "lw_pos": "bottom", "lw_edge": 4, "lw_h": 20, "lw_op": 86, "lt_maxch": 200}
 SETTINGS = dict(DEFAULT_SETTINGS)
 LIVE = {"mode": "blank", "label": "", "qid": None, "page": 0, "pagecount": 0, "text": [], "scale": 1.0,
         "book": None, "chapter": None, "verse": None, "pstart": None, "pend": None, "plabel": "",
@@ -2406,6 +2406,7 @@ def snapshot(role):
                           "versions": [{"id": x.id, "abbr": x.abbr, "name": x.name, "verses": x.count, "books": len(x.books)}
                                        for x in BIBLES.values()]}}
         if role == "master":
+            snap["restore"] = restore_public()
             snap["lan"] = {"on": LAN["on"], "url": LAN["url"], "dkey": DISPLAY_KEY}
             snap["dkey"] = DISPLAY_KEY
         return snap
@@ -4622,11 +4623,292 @@ def api_pp(req):
 # =============================================================================
 #  4. THE WEB SERVER
 # =============================================================================
+# =============================================================================
+#  SAFE SUNDAYS: pre-service check, backups, restore after a restart
+# =============================================================================
+BACKUP_DIR = os.path.join(APP_DIR, "backups")
+SESSION_LAST = os.path.join(APP_DIR, "session_last.json")
+RESTORE = {"pending": False, "saved": 0, "state": {}}              # what was on the screen when the app last closed
+_BK_NAMES = {os.path.basename(x) for x in (SETTINGS_PATH, RUNSHEET_PATH, QUEUE_PATH, PP_PATH, DECKS_PATH, QUOTES_PATH, SONGS_PATH, SERM_PATH)}
+_SECRET = re.compile(r"key|pass|token|secret", re.I)
+
+
+def _strip_secrets(d):
+    return {k: v for k, v in d.items() if not _SECRET.search(k)}
+
+
+def backup_bundle(keys=False):
+    files = {}
+    for path in (SETTINGS_PATH, RUNSHEET_PATH, QUEUE_PATH, PP_PATH, DECKS_PATH, QUOTES_PATH, SONGS_PATH, SERM_PATH):
+        d = _read(path, None)
+        if d is None:
+            continue
+        if not keys and os.path.basename(path) in ("sermon.json", "propresenter.json") and isinstance(d, dict):
+            d = _strip_secrets(d)
+        files[os.path.basename(path)] = d
+    return {"app": "Sunday Control backup", "version": APP_VERSION, "saved": time.strftime("%Y-%m-%d %H:%M:%S"), "keys": bool(keys), "files": files}
+
+
+def auto_backup():
+    """One automatic backup a day (without keys), the last seven kept."""
+    os.makedirs(BACKUP_DIR, exist_ok=True)
+    names = sorted(f for f in os.listdir(BACKUP_DIR) if re.fullmatch(r"auto-\d{8}\.json", f))
+    today = "auto-" + time.strftime("%Y%m%d") + ".json"
+    tp = os.path.join(BACKUP_DIR, today)
+    if today not in names or time.time() - os.path.getmtime(tp) > 3600:      # today's copy is refreshed about once an hour while the app runs
+        _write(tp, backup_bundle(False))
+        if today not in names:
+            names.append(today)
+    for f in names[:-7]:
+        with contextlib.suppress(OSError):
+            os.remove(os.path.join(BACKUP_DIR, f))
+
+
+def _restore_bundle(b):
+    if not isinstance(b, dict) or b.get("app") != "Sunday Control backup" or not isinstance(b.get("files"), dict):
+        raise ValueError("That is not a Sunday Control backup file.")
+    safe = os.path.join(BACKUP_DIR, "before-restore-" + time.strftime("%Y%m%d-%H%M%S"))
+    os.makedirs(safe, exist_ok=True)
+    n = 0
+    for name, data in b["files"].items():
+        if name not in _BK_NAMES or not isinstance(data, (dict, list)):
+            continue
+        path = os.path.join(APP_DIR, name)
+        if os.path.exists(path):
+            shutil.copy2(path, os.path.join(safe, name))
+        if name in ("sermon.json", "propresenter.json") and isinstance(data, dict):
+            cur = _read(path, {})
+            if isinstance(cur, dict):
+                for k, v in cur.items():
+                    if _SECRET.search(k) and not data.get(k):
+                        data[k] = v                                        # keep this computer's keys unless the backup brings its own
+        _write(path, data)
+        n += 1
+    if not n:
+        raise ValueError("That backup has nothing in it that this version can restore.")
+    return n
+
+
+def api_backup_export(req):
+    with LOCK:
+        SETTINGS["last_backup"] = time.time()
+        _write(SETTINGS_PATH, SETTINGS)
+    return {"ok": True, "bundle": backup_bundle(bool(req.get("keys"))), "name": "SundayControl-backup-" + time.strftime("%Y-%m-%d") + ".json"}
+
+
+def api_backup_import(req):
+    return {"ok": True, "n": _restore_bundle(req.get("bundle")), "restart": True}
+
+
+def api_backup_list(req):
+    out = []
+    if os.path.isdir(BACKUP_DIR):
+        for f in sorted(os.listdir(BACKUP_DIR), reverse=True):
+            if re.fullmatch(r"auto-\d{8}\.json", f):
+                out.append({"name": f, "when": time.strftime("%A %d %B %Y", time.strptime(f[5:13], "%Y%m%d"))})
+    return {"ok": True, "items": out}
+
+
+def api_backup_restore(req):
+    name = str(req.get("name") or "")
+    if not re.fullmatch(r"auto-\d{8}\.json", name) or not os.path.isfile(os.path.join(BACKUP_DIR, name)):
+        raise ValueError("That backup is not there any more.")
+    return {"ok": True, "n": _restore_bundle(_read(os.path.join(BACKUP_DIR, name), None)), "restart": True}
+
+
+# ---- the pre-service check ----
+def _net_ok(host, port=443, t=2.5):
+    try:
+        with socket.create_connection((host, port), timeout=t):
+            return True
+    except OSError:
+        return False
+
+
+def preflight():
+    items = []
+
+    def add(i, label, st, msg, fix=""):
+        items.append({"id": i, "label": label, "st": st, "msg": msg, "fix": fix})
+
+    net = {}
+    jobs = {"net": lambda: _net_ok("1.1.1.1") or _net_ok("8.8.8.8")}
+    if SC.get("stt") == "deepgram" and SC.get("dgkey"):
+        def dg():
+            silent = io.BytesIO()
+            with wave.open(silent, "wb") as w:
+                w.setnchannels(1)
+                w.setsampwidth(2)
+                w.setframerate(16000)
+                w.writeframes(b"\0" * 16000)
+            d = silent.getvalue()
+            _dg_post(_dg_url(), d, "audio/wav", len(d), 8)
+            return True
+        jobs["dg"] = dg
+    if SC.get("use_ai") and SC.get("ai") == "ollama":
+        def ol():
+            with urllib.request.urlopen((SC.get("ourl") or "http://127.0.0.1:11434").rstrip("/") + "/api/tags", timeout=3) as r:
+                return r.status == 200
+            return False
+        jobs["ol"] = ol
+
+    def run(k, fn):
+        try:
+            net[k] = fn()
+        except ValueError as e:
+            net[k] = str(e)
+        except Exception:                                                 # noqa: BLE001
+            net[k] = False
+    ths = [threading.Thread(target=run, args=(k, f), daemon=True) for k, f in jobs.items()]
+    for t in ths:
+        t.start()
+    for t in ths:
+        t.join(10)
+
+    nout = sum(1 for t in OUT_SEEN.values() if time.time() - t < 12)
+    add("out", "Output screen", "ok" if nout else "warn", "Connected." if nout else "The Output window is not open. Ignore this if you only use ProPresenter's own screens.", "" if nout else "out")
+    add("bible", "Bible", "ok" if BIBLE.loaded else "bad", ", ".join(f"{b.abbr} ({b.count:,} verses)" for b in BIBLES.values()) or "No Bible is loaded.", "" if BIBLE.loaded else "bible")
+    if PP["enabled"]:
+        add("pp", "ProPresenter", "ok" if PP["connected"] else "bad", "Connected." if PP["connected"] else "Not reachable. Is ProPresenter open with Network turned on?", "" if PP["connected"] else "pp")
+    else:
+        add("pp", "ProPresenter", "info", "Not used by this app.")
+    with LOCK:
+        live_bits = ([f"scripture {LIVE.get('plabel') or LIVE.get('label')}"] if LIVE.get("mode") not in ("blank", "") and LIVE.get("mode") else []) + (["scrolling text"] if TK.get("on") else []) + (["a name bar"] if LT.get("on") else [])
+    add("live", "On the screen now", "warn" if live_bits else "ok", ("Showing " + ", ".join(live_bits) + ". Clear it before the service starts.") if live_bits else "Nothing is showing. Good.")
+    if SC.get("stt") == "deepgram":
+        if not SC.get("dgkey"):
+            add("stt", "Speech to words", "bad", "Deepgram is chosen but no key is saved.", "sm")
+        elif net.get("dg") is True:
+            add("stt", "Speech to words", "ok", "Deepgram is connected.")
+        else:
+            add("stt", "Speech to words", "bad", net.get("dg") if isinstance(net.get("dg"), str) else "Could not reach Deepgram. Check the internet.", "sm")
+    else:
+        w_ok, m_ok = bool(SC["whisper"] and os.path.isfile(SC["whisper"])), bool(SC["model"] and os.path.isfile(SC["model"]))
+        if w_ok and m_ok:
+            add("stt", "Speech to words", "ok", "Whisper is set up: " + os.path.basename(SC["model"]) + ".")
+        else:
+            add("stt", "Speech to words", "warn", "Whisper is not set up, so listening to the preacher will not work.", "sm")
+    cloud = SC.get("stt") == "deepgram" or (SC.get("use_ai") and SC.get("ai") in ("claude", "gemini"))
+    if net.get("net"):
+        add("net", "Internet", "ok", "Online.")
+    else:
+        add("net", "Internet", "bad" if cloud else "info", "No internet connection." + (" The online services you chose will not work." if cloud else " Nothing you use needs it."))
+    if SC.get("use_ai"):
+        if SC.get("ai") == "ollama":
+            add("ai", "AI notes", "ok" if net.get("ol") is True else "warn", "Ollama is running." if net.get("ol") is True else "Ollama is not running. Open the Ollama app.", "" if net.get("ol") is True else "sm")
+        else:
+            add("ai", "AI notes", "ok" if ai_ready() else "warn", ("Written by " + _ai_name() + ".") if ai_ready() else "No key saved for " + _ai_name() + ", so quotes use simple checks only.", "" if ai_ready() else "sm")
+    else:
+        add("ai", "AI notes", "info", "Off. Quotes are flagged with simple checks.")
+    add("order", "Order of service", "ok" if RUNSHEET["items"] else "info", f"{len(RUNSHEET['items'])} items." if RUNSHEET["items"] else "No order of service is set up (optional).")
+    add("queue", "Scripture queue", "info", f"{len(QUEUE)} waiting." if QUEUE else "Empty.")
+    add("ff", "Video", "ok" if ffmpeg_path() else "warn", "ffmpeg found." if ffmpeg_path() else "ffmpeg was not found, so some videos may not play.")
+    with contextlib.suppress(OSError):
+        free = shutil.disk_usage(APP_DIR).free
+        add("disk", "Disk space", "ok" if free > 1 << 30 else "warn", f"{free / (1 << 30):.1f} GB free." + ("" if free > 1 << 30 else " Recordings need room."))
+    auto = sorted(f for f in os.listdir(BACKUP_DIR)) if os.path.isdir(BACKUP_DIR) else []
+    recent = [f for f in auto if re.fullmatch(r"auto-\d{8}\.json", f)]
+    last = recent[-1][5:13] if recent else ""
+    fresh = bool(last) and time.time() - time.mktime(time.strptime(last, "%Y%m%d")) < 3 * 86400
+    exp = SETTINGS.get("last_backup") or 0
+    add("bk", "Backup", "ok" if fresh else "warn", ("An automatic backup is made every day." if fresh else "No recent automatic backup.") + (" You last saved a copy yourself on " + time.strftime("%d %B", time.localtime(exp)) + "." if exp else " Save a copy to a USB stick in Settings, Backup."), "" if fresh and exp else "bk")
+    up = update_public()
+    if up["avail"] and not up["skipped"]:
+        add("upd", "Updates", "info", f"Version {up['ver']} is available.")
+    return items
+
+
+def api_preflight(req):
+    items = preflight()
+    return {"ok": True, "items": items, "bad": sum(1 for x in items if x["st"] == "bad"), "warn": sum(1 for x in items if x["st"] == "warn")}
+
+
+# ---- restore after a restart ----
+def session_state():
+    s = {}
+    if LIVE.get("mode") == "scripture" and LIVE.get("plabel"):
+        s["scripture"] = {"label": LIVE["plabel"], "abbr": BIBLES[LIVE["vid"]].abbr if LIVE.get("vid") in BIBLES else ""}
+    if TK.get("on") and TK.get("text"):
+        s["tk"] = TK["text"]
+    if LT.get("on") and (LT.get("l1") or LT.get("l2")):
+        s["lt"] = [LT.get("l1", ""), LT.get("l2", "")]
+    return s
+
+
+def session_saver():
+    last, tick = None, 0
+    while True:
+        time.sleep(3)
+        tick += 1
+        if tick % 600 == 0:
+            with contextlib.suppress(Exception):
+                auto_backup()
+        try:
+            with LOCK:
+                st = session_state()
+            if RESTORE["pending"] and not st:
+                continue                                               # do not wipe the saved screen before the person has chosen
+            if st != last:
+                _write(SESSION_LAST, {"saved": time.time(), "state": st})
+                last = st
+        except Exception:                                              # noqa: BLE001
+            pass
+
+
+def load_restore():
+    d = _read(SESSION_LAST, {})
+    st = d.get("state") if isinstance(d, dict) else None
+    if isinstance(st, dict) and st and time.time() - float(d.get("saved") or 0) < 12 * 3600:
+        RESTORE.update(pending=True, saved=float(d["saved"]), state=st)
+
+
+def restore_public():
+    if not RESTORE["pending"]:
+        return None
+    st = RESTORE["state"]
+    lines = []
+    if st.get("scripture"):
+        lines.append("scripture " + st["scripture"]["label"] + (" (" + st["scripture"]["abbr"] + ")" if st["scripture"].get("abbr") else ""))
+    if st.get("lt"):
+        lines.append("name bar " + (st["lt"][0] or st["lt"][1]))
+    if st.get("tk"):
+        lines.append("scrolling text")
+    return {"saved": RESTORE["saved"], "lines": lines}
+
+
+def api_restore_do(req):
+    st, errs = RESTORE["state"], []
+    RESTORE["pending"] = False
+    if st.get("scripture"):
+        try:
+            api_show({"q": st["scripture"]["label"] + (" " + st["scripture"]["abbr"] if st["scripture"].get("abbr") else "")})
+        except ValueError as e:
+            errs.append(str(e))
+    if st.get("lt"):
+        with contextlib.suppress(ValueError):
+            api_lt_show({"l1": st["lt"][0], "l2": st["lt"][1]})
+    if st.get("tk"):
+        with contextlib.suppress(ValueError):
+            api_tk_show({"text": st["tk"]})
+    bump()
+    if errs:
+        raise ValueError("Could not bring back everything: " + errs[0])
+    return {"ok": True}
+
+
+def api_restore_dismiss(req):
+    RESTORE["pending"] = False
+    bump()
+    return {"ok": True}
+
+
 MASTER_POST = {"/api/lookup": api_lookup, "/api/show": api_show, "/api/queue/add": api_queue_add,
                "/api/queue/edit": api_queue_edit, "/api/step": api_step, "/api/display": api_display,
                "/api/scale": api_scale, "/api/settings": api_settings, "/api/goto": api_goto, "/api/pp": api_pp, "/api/search": api_search,
                "/api/board": api_board, "/api/bgvideo": api_bgvideo, "/api/update": api_update, "/api/layout": api_layout, "/api/lt/save": api_lt_save, "/api/lt/delete": api_lt_delete, "/api/lt/show": api_lt_show, "/api/lt/hide": api_lt_hide, "/api/lt/style": api_lt_style, "/api/heard/act": api_heard_act, "/api/heard/set": api_heard_set, "/api/heard/try": api_heard_try, "/api/heard/clear": api_heard_clear, "/api/tk/save": api_tk_save, "/api/tk/delete": api_tk_delete, "/api/tk/show": api_tk_show, "/api/tk/hide": api_tk_hide, "/api/tk/style": api_tk_style, "/api/media/convert": api_media_convert, "/api/sermon/get": api_sermon_get, "/api/sermon/settings": api_sermon_settings, "/api/sermon/find": api_sermon_find, "/api/sermon/check": api_sermon_check, "/api/sermon/mic": api_sermon_mic, "/api/sermon/clear": api_sermon_clear, "/api/sermon/dismiss": api_sermon_dismiss, "/api/sermon/send": api_sermon_send, "/api/sermon/note": api_sermon_note, "/api/quote/add": api_quote_add, "/api/quote/list": api_quote_list, "/api/quote/edit": api_quote_edit, "/api/quote/show": api_quote_show, "/api/quote/ppclear": api_quote_ppclear, "/api/cam": api_cam, "/api/cam/report": api_cam_report, "/api/song/list": api_song_list, "/api/song/save": api_song_save, "/api/song/delete": api_song_delete, "/api/song/setlist": api_song_setlist, "/api/deck/list": api_deck_list, "/api/deck/save": api_deck_save, "/api/deck/delete": api_deck_delete, "/api/deck/show": api_deck_show, "/api/media/rename": api_media_rename, "/api/media/order": api_media_order, "/api/media/delete": api_media_delete, "/api/media/show": api_media_show, "/api/media/ctl": api_media_ctl, "/api/theme/save": api_theme_save, "/api/theme/delete": api_theme_delete, "/api/plan/clear": api_plan_clear, "/api/plan/preview": api_plan_preview, "/api/plan/apply": api_plan_apply, "/api/bible/set": api_bible_set, "/api/bible/remove": api_bible_remove, "/api/extract": api_extract, "/api/runsheet": api_runsheet,
-               "/api/timer": api_timer, "/api/lan": api_lan}
+               "/api/timer": api_timer, "/api/lan": api_lan,
+               "/api/preflight": api_preflight, "/api/backup/export": api_backup_export, "/api/backup/import": api_backup_import, "/api/backup/list": api_backup_list,
+               "/api/backup/restore": api_backup_restore, "/api/restore/do": api_restore_do, "/api/restore/dismiss": api_restore_dismiss}
 REMOTE_POST = {"/api/pp", "/api/search", "/api/bible/set", "/api/lookup", "/api/show", "/api/queue/add", "/api/queue/edit", "/api/step", "/api/display",
                "/api/scale", "/api/timer"}
 REMOTE_GET = {"/remote", "/output", "/stage", "/api/state", "/ping", "/api/chapter", "/api/outputs"}
@@ -5272,6 +5554,11 @@ def main():
     if server is None:
         raise OSError("Could not find a free port to start on.")
     init_state()
+    if os.environ.get("SUNDAY_NO_BROWSER") and not os.environ.get("SUNDAY_FORCE_GUIDE"):
+        SETTINGS["setup_done"] = True                                   # test runs: no first-run pop-up in the way
+    with contextlib.suppress(Exception):
+        auto_backup()
+        load_restore()
     media_cleanup()
     with contextlib.suppress(Exception):                                   # use the ffmpeg that comes with the app for sermon recordings too
         b = _bundled_ffmpeg()
@@ -5288,6 +5575,7 @@ def main():
         print(url, REMOTE_TOKEN, flush=True)
     start_quote_listener()
     threading.Thread(target=sermon_worker, daemon=True).start()
+    threading.Thread(target=session_saver, daemon=True).start()
     threading.Thread(target=watchdog, daemon=True).start()
     threading.Thread(target=update_loop, daemon=True).start()
     NATIVE["port"] = server.server_address[1]
@@ -5988,6 +6276,10 @@ __LTCSS__
 .ltrow{display:flex;align-items:center;gap:8px;padding:9px 10px;border:1px solid var(--line);border-radius:11px;background:var(--panel2);margin-bottom:7px}.ltrow .ltx{flex:1;min-width:0}.ltrow .ltx b{display:block;font-size:14px}.ltrow .ltx span{display:block;font-size:12.5px;color:var(--mut);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.ltrow.live{border-color:#ef5350;box-shadow:0 0 0 1px #ef5350 inset}
 .ltprev{position:relative;aspect-ratio:16/9;border-radius:12px;overflow:hidden;background:linear-gradient(135deg,#27324f,#101522 60%,#2b1d3d);border:1px solid var(--line)}.ltprev .ltroot{bottom:var(--lte,9%)}
 .cols2.ltw{grid-template-columns:minmax(340px,1fr) minmax(360px,1fr)}.ltstat{display:flex;align-items:center;gap:10px;padding:10px 12px;border-radius:11px;background:var(--panel2);border:1px solid var(--line);margin-bottom:10px}.ltstat.on{border-color:#ef5350}
+.chip.bad i{background:var(--err)}
+.pfrow{display:flex;gap:11px;align-items:flex-start;padding:9px 0;border-bottom:1px solid var(--line)}.pfrow .grow{flex:1;min-width:0}.pfrow b{display:block;font-size:14px}.pfrow small{display:block;color:var(--mut);font-size:13px;margin-top:2px}
+.pfi{flex:none;width:22px;height:22px;border-radius:50%;display:grid;place-items:center;font-size:12px;font-weight:800;color:#0d1017}.pfi.ok{background:var(--ok)}.pfi.warn{background:var(--warn)}.pfi.bad{background:var(--err);color:#fff}.pfi.info{background:var(--mut)}
+#pfd,#fsd{width:min(680px,94vw)}#pfList,#fsList{max-height:60vh;overflow:auto}.meter{height:10px;border-radius:6px;background:var(--panel2);border:1px solid var(--line);overflow:hidden;margin-top:6px}.meter i{display:block;height:100%;width:0;background:var(--ok);transition:width .08s}
 .hearbar{padding:8px 18px;background:linear-gradient(90deg,#173a2e,#1f5a46);color:#fff;font-size:13.5px;display:grid;gap:6px}.hearbar .hr{display:flex;align-items:center;gap:9px;flex-wrap:wrap}.hearbar .hr .grow{flex:1;min-width:220px}.hearbar .btn{border-color:rgba(255,255,255,.35)}.hearbar q{opacity:.8;font-style:italic}
 #smSetup>div{min-width:0}#smSetup div{min-width:0}#smSetup input,#smSetup select,#smSetup textarea{box-sizing:border-box;max-width:100%;min-width:0}
 .hrow{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:8px 10px;border:1px solid var(--line);border-radius:10px;background:var(--panel2);margin-bottom:6px}.hrow .grow{flex:1 1 100%;min-width:0;font-size:13px}.hrow q{font-style:italic}.hrow small{display:block;color:var(--mut)}
@@ -6090,9 +6382,9 @@ dialog::backdrop{background:rgba(6,7,9,.66);backdrop-filter:blur(2px)}
 <div class="topwrap"><header class="top">
  <div class="brand"><span class="logo"><svg viewBox="0 0 1024 1024" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><defs><linearGradient id="lgt" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#34277a"/><stop offset="1" stop-color="#0f0d24"/></linearGradient><linearGradient id="lgs" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffdc7a"/><stop offset="1" stop-color="#ff7a3a"/></linearGradient></defs><rect width="1024" height="1024" rx="230" fill="url(#lgt)"/><path d="M252 620a260 260 0 0 1 520 0z" fill="url(#lgs)"/><rect x="170" y="670" width="684" height="44" rx="22" fill="#f2eeff"/><rect x="668" y="634" width="80" height="116" rx="26" fill="#fff"/><rect x="700" y="660" width="16" height="64" rx="8" fill="#7c5cff"/></svg></span>Sunday Control <small id="verTag" style="font-weight:400;opacity:.55;font-size:11px;margin-left:4px"></small></div>
  <div class="chips"><span class="chip warn" id="chipOut"><i></i><span>Output screen not open</span></span>
-  <span class="chip" id="chipBible"><i></i><span>No Bible loaded</span></span><span class="chip warn" id="chipPP" style="cursor:pointer" title="ProPresenter connection"><i></i><span>ProPresenter: not set up</span></span><span class="chip t" id="chipClock"></span><span class="chip t hide" id="chipTimer"></span><span class="chip hide" id="chipAir" style="background:rgba(255,59,78,.18);border-color:var(--live);color:var(--ink)"><i style="background:var(--live)"></i><span>ON AIR</span></span><span class="chip warn hide" id="chipReh"><i></i><span>REHEARSAL &mdash; nothing is sent</span></span></div>
+  <span class="chip" id="chipBible"><i></i><span>No Bible loaded</span></span><span class="chip warn" id="chipPP" style="cursor:pointer" title="ProPresenter connection"><i></i><span>ProPresenter: not set up</span></span><span class="chip" id="chipPre" style="cursor:pointer" title="Check everything before the service"><i></i><span>Pre-service check</span></span><span class="chip t" id="chipClock"></span><span class="chip t hide" id="chipTimer"></span><span class="chip hide" id="chipAir" style="background:rgba(255,59,78,.18);border-color:var(--live);color:var(--ink)"><i style="background:var(--live)"></i><span>ON AIR</span></span><span class="chip warn hide" id="chipReh"><i></i><span>REHEARSAL &mdash; nothing is sent</span></span></div>
 </header>
-<div class="updbar hide" id="updBar"></div><div class="hearbar hide" id="hearBar"></div></div>
+<div class="updbar hide" id="updBar"></div><div class="hearbar hide" id="hearBar"></div><div class="hearbar hide" id="rsBar"></div></div>
 <nav class="maintabs" id="mainTabs"><button data-v="scr" class="on">&#128214; Scripture</button><button data-v="tim">&#9201; Timer</button><button data-v="pp">&#127899; ProPresenter</button><button data-v="sld">&#127902; Slides</button><button data-v="lyr">&#127925; Lyrics</button><button data-v="cam">&#127909; Camera</button><button data-v="sm">&#127908; Sermon</button><button data-v="qt">&#128172; Quotes</button><button data-v="lt">&#127991; Lower thirds</button><button data-v="med">&#128444; Media</button><div class="acts"><button class="btn" id="openout" title="Open the Output screen for the projector">&#9635; Output</button><button class="btn" id="openstage" title="Timer screen">&#9201; Timer screen</button>
   <button class="btn" id="remotebtn" title="Phone remote">&#128241; Phone</button><button class="btn" id="planbtn" title="Plan a service from your Word files">&#128203; Plan</button><button class="btn" id="layReset" title="Put the Scripture panels back to their normal sizes">&#8634;</button><button class="btn" id="setbtn" title="Settings">&#9881; Settings</button><button class="btn" id="themeBtn" title="Dark / light">&#9788;</button><button class="btn" id="quit" title="Quit Sunday Control">Quit</button></div></nav>
 <div class="shell"><div class="views">
@@ -6170,7 +6462,7 @@ dialog::backdrop{background:rgba(6,7,9,.66);backdrop-filter:blur(2px)}
 
 
 
-<dialog id="setd"><h2>Settings</h2><div class="tabs2" id="setTabs" style="margin-top:0"><button data-s="gen" class="on">General</button><button data-s="str">Streaming</button><button data-s="bib">Bible versions</button><button data-s="thm">Screen themes</button><button data-s="lt">Lower thirds</button><button data-s="sm">Sermon</button></div><div id="set-gen">
+<dialog id="setd"><h2>Settings</h2><div class="tabs2" id="setTabs" style="margin-top:0"><button data-s="gen" class="on">General</button><button data-s="str">Streaming</button><button data-s="bib">Bible versions</button><button data-s="thm">Screen themes</button><button data-s="lt">Lower thirds</button><button data-s="sm">Sermon</button><button data-s="bk">Backup</button></div><div id="set-gen">
  <div class="row"><div style="flex:1"><label class="l">Screen theme (design your own with the Themes button)</label><select id="s-theme"><option value="dark">White on black</option><option value="navy">White on navy</option><option value="light">Dark on white</option></select></div>
  <div style="flex:1"><label class="l">Font</label><select id="s-font"><option>Segoe UI</option><option>Arial</option><option>Georgia</option><option>Times New Roman</option><option>Verdana</option><option>Calibri</option><option>Candara</option></select></div></div>
  <div class="row"><div style="flex:1"><label class="l">Text position</label><select id="s-align"><option value="center">Centred</option><option value="left">Left</option></select></div>
@@ -6194,6 +6486,13 @@ dialog::backdrop{background:rgba(6,7,9,.66);backdrop-filter:blur(2px)}
  <h2 style="margin-top:0">Bible versions</h2><div class="plist" id="s-versions"></div>
  <div class="row" style="margin-top:8px"><input type="text" id="addAbbr" placeholder="Short name for a new version, e.g. NKJV" style="width:260px;padding:8px 10px;border-radius:9px;background:var(--panel2);color:var(--ink);border:1px solid var(--line)"><input type="file" id="bibfile2" style="flex:1"></div><div id="bibmsg2" class="kbd" style="margin-top:4px"></div>
  <div class="kbd" style="margin-top:4px">Only load Bible versions you have the right to use. The KJV is in the public domain; most modern versions are copyrighted.</div>
+ </div><div id="set-bk" class="hide">
+ <p class="kbd" style="margin:6px 0">Sunday Control saves a backup of your settings, names, scrolling messages, songs, order of service and queue every day, and keeps the last seven. You can also save a copy yourself and keep it on a USB stick or move it to a new computer.</p>
+ <div class="row"><button class="btn pri" id="bkExport">Save a copy&hellip;</button><label class="l" style="margin:0;color:var(--ink)"><input type="checkbox" id="bkKeys"> Include my keys (Deepgram, Claude, Gemini). Only if the file stays private.</label></div>
+ <div class="row" style="margin-top:12px"><input type="file" id="bkFile" accept=".json,application/json"><button class="btn" id="bkImport">Restore from a copy</button></div>
+ <h3 style="margin:16px 0 6px;font-size:14px">Automatic backups</h3><div id="bkList" class="kbd">Loading&hellip;</div>
+ <p id="bkMsg" class="kbd" style="margin-top:10px"></p><div class="row hide" id="bkDone"><button class="btn pri" id="bkQuit">Close Sunday Control now</button></div>
+ <div class="row" style="margin-top:14px"><button class="btn" id="bkGuide">Open the setup guide</button></div>
  </div><div id="set-sm" class="hide">
  <p class="kbd" style="margin:6px 0">Set this up once: how speech becomes words (Whisper on this computer, or Deepgram online), how quickly words appear, and who writes the notes.</p>
  <div id="smSetup">
@@ -6265,6 +6564,10 @@ dialog::backdrop{background:rgba(6,7,9,.66);backdrop-filter:blur(2px)}
  <textarea id="rspaste" rows="4"></textarea><div class="row" style="margin-top:6px"><button class="btn sm" id="rsimport">Read the pasted lines</button></div>
  <div class="row" style="margin-top:14px;justify-content:flex-end"><button class="btn pri" id="rssave">Save</button><button class="btn" id="rsclose">Close</button></div></dialog>
 
+<dialog id="pfd"><h2>Pre-service check</h2><p class="kbd" id="pfSum">Checking&hellip;</p><div id="pfList"></div>
+ <div class="row" style="margin-top:14px;justify-content:flex-end"><button class="btn" id="pfGuide">Setup guide</button><button class="btn pri" id="pfRun">Check again</button><button class="btn" id="pfClose">Close</button></div></dialog>
+<dialog id="fsd"><h2>Let&rsquo;s get ready for Sunday</h2><p class="kbd">Five quick things. Each shows a tick when it is done.</p><div id="fsList"></div>
+ <div class="row" style="margin-top:14px;justify-content:flex-end"><button class="btn" id="fsPre">Run the pre-service check</button><button class="btn pri" id="fsDone">Done</button></div></dialog>
 <dialog id="remd"><h2>Control from a phone</h2>
  <p>Your phone must be on the same Wi-Fi as this computer. Turning this on lets devices on the Wi-Fi that have the link below control the scripture screen and timer (nothing else).</p>
  <div class="row"><button class="btn pri" id="lanon">Turn on</button><button class="btn" id="lanoff">Turn off</button></div>
@@ -6501,7 +6804,7 @@ $('#setbtn').onclick=()=>{const s=ST.settings;$('#s-theme').innerHTML=allThemes(
 $('#s-close').onclick=()=>$('#setd').close();
 function openSet(t){$('#setbtn').click();setTab(t);}
 $('#smOpenSet').onclick=()=>openSet('sm');$('#ltOpenSet').onclick=()=>openSet('lt');
-function setTab(t){$$('#setTabs button').forEach(b=>b.classList.toggle('on',b.dataset.s===t));$('#set-gen').classList.toggle('hide',t!=='gen');$('#set-str').classList.toggle('hide',t!=='str');$('#set-bib').classList.toggle('hide',t!=='bib');$('#set-thm').classList.toggle('hide',t!=='thm');$('#set-lt').classList.toggle('hide',t!=='lt');$('#set-sm').classList.toggle('hide',t!=='sm');$('#setd').style.maxWidth=t==='thm'?'1040px':'';$('#setd').style.height=t==='thm'?'min(860px,94vh)':'';if(t==='thm')thPick(ST.settings.theme);if(t==='sm')smLoad();if(t==='lt')setTimeout(ltPrev,80);}
+function setTab(t){$$('#setTabs button').forEach(b=>b.classList.toggle('on',b.dataset.s===t));$('#set-gen').classList.toggle('hide',t!=='gen');$('#set-str').classList.toggle('hide',t!=='str');$('#set-bib').classList.toggle('hide',t!=='bib');$('#set-thm').classList.toggle('hide',t!=='thm');$('#set-lt').classList.toggle('hide',t!=='lt');$('#set-sm').classList.toggle('hide',t!=='sm');$('#setd').style.maxWidth=t==='thm'?'1040px':'';$('#setd').style.height=t==='thm'?'min(860px,94vh)':'';if(t==='thm')thPick(ST.settings.theme);if(t==='sm')smLoad();$('#set-bk').classList.toggle('hide',t!=='bk');if(t==='bk')bkLoad();if(t==='lt')setTimeout(ltPrev,80);}
 $$('#setTabs button').forEach(b=>b.onclick=()=>setTab(b.dataset.s));
 $('#s-theme').onchange=()=>{$('#s-theme').dataset.t='1';};
 $('#s-save').onclick=async()=>{const th=$('#s-theme');const pl={font:$('#s-font').value,align:$('#s-align').value,maxch:+$('#s-maxch').value||520,lt_maxch:+$('#s-ltmax').value||200,vnums:$('#s-vnums').checked,show_version:$('#s-showver').checked,splash:$('#s-splash').checked};if(th.dataset.t==='1'&&th.value)pl.theme=th.value;await api('/api/settings',pl);$('#setd').close();};
@@ -7445,6 +7748,76 @@ function render(S){
 $('#qclear').onclick=()=>{if(confirm('Remove everything from the queue?'))api('/api/queue/edit',{cmd:'clear'});};
 async function outputs(){const r=await fetch('/api/outputs?t='+T).then(r=>r.json()).catch(()=>({n:0}));const c=$('#chipOut');
   c.className='chip '+(r.n?'ok':'warn');c.querySelector('span').textContent=r.n?('Output screen connected'+(r.n>1?' ('+r.n+')':'')):'Output screen not open';}
+
+/* ---- pre-service check, backup, restore, first-run guide ---- */
+const PF_ICON={ok:'\u2714',warn:'!',bad:'\u2716',info:'i'};
+async function micCheck(){
+  const o={id:'mic',label:'Microphone',fix:''};
+  try{
+    if(!navigator.mediaDevices||!navigator.mediaDevices.enumerateDevices)return Object.assign(o,{st:'warn',msg:'This window cannot list microphones.'});
+    const d=(await navigator.mediaDevices.enumerateDevices()).filter(x=>x.kind==='audioinput');
+    let perm='';try{perm=(await navigator.permissions.query({name:'microphone'})).state;}catch(e){}
+    if(!d.length)return Object.assign(o,{st:'bad',msg:'No microphone was found. Plug one in, or check the Windows sound settings.'});
+    if(perm==='denied')return Object.assign(o,{st:'bad',msg:'The microphone is blocked for this app. Allow it in Windows, Privacy, Microphone.'});
+    return Object.assign(o,{st:'ok',msg:d.length+' found'+(perm==='granted'?'.':'. It will ask your permission the first time you listen.')});
+  }catch(e){return Object.assign(o,{st:'warn',msg:'Could not check the microphone.'});}
+}
+const PF_FIX={out:['Open Output',()=>$('#openout').click()],bible:['Load a Bible',()=>openSet('bib')],pp:['Open ProPresenter tab',()=>$('#mainTabs [data-v="pp"]').click()],sm:['Open setup',()=>openSet('sm')],bk:['Open backup',()=>openSet('bk')]};
+async function pfRun(){
+  $('#pfSum').textContent='Checking\u2026';
+  const [r,m]=await Promise.all([api('/api/preflight',{}),micCheck()]);
+  if(!r||!r.ok){$('#pfSum').textContent='The check could not run.';return;}
+  const items=r.items.slice();const i=items.findIndex(x=>x.id==='stt');items.splice(i+1,0,m);
+  const bad=items.filter(x=>x.st==='bad').length,warn=items.filter(x=>x.st==='warn').length;
+  $('#pfSum').textContent=bad?bad+' thing'+(bad>1?'s':'')+(bad>1?' need':' needs')+' fixing before the service.':warn?'Nearly there: '+warn+' thing'+(warn>1?'s':'')+' to look at.':'Everything looks ready.';
+  $('#pfList').innerHTML=items.map(x=>'<div class="pfrow"><span class="pfi '+x.st+'">'+PF_ICON[x.st]+'</span><div class="grow"><b>'+esc(x.label)+'</b><small>'+esc(x.msg)+'</small></div>'+(x.fix&&PF_FIX[x.fix]&&x.st!=='ok'?'<button class="btn sm" data-pff="'+x.fix+'">'+PF_FIX[x.fix][0]+'</button>':'')+'</div>').join('');
+  const c=$('#chipPre');c.className='chip '+(bad?'bad':warn?'warn':'ok');c.querySelector('span').textContent=bad?bad+' problem'+(bad>1?'s':''):warn?warn+' to look at':'Ready for service';
+}
+$('#chipPre').onclick=()=>{$('#pfd').showModal();pfRun();};$('#pfRun').onclick=pfRun;$('#pfClose').onclick=()=>$('#pfd').close();
+$('#pfGuide').onclick=()=>{$('#pfd').close();fsOpen();};
+setTimeout(()=>{pfRun();},9000);setInterval(()=>{pfRun();},15*60*1000);
+
+async function bkLoad(){const r=await api('/api/backup/list',{});if(!r||!r.ok)return;$('#bkList').innerHTML=r.items.length?r.items.map(x=>'<div class="row" style="margin:4px 0"><span class="grow">'+esc(x.when)+'</span><button class="btn sm" data-bkr="'+x.name+'">Restore this one</button></div>').join(''):'None yet. The first one is made when the app starts.';}
+function bkDone(r){$('#bkMsg').textContent=r.ok?'Restored '+r.n+' file'+(r.n>1?'s':'')+'. Close Sunday Control and open it again to finish. Your previous files were kept in the backups folder.':(r.error||'Could not restore.');$('#bkDone').classList.toggle('hide',!r.ok);}
+$('#bkExport').onclick=async()=>{const r=await api('/api/backup/export',{keys:$('#bkKeys').checked});if(!r||!r.ok)return;const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(r.bundle,null,1)],{type:'application/json'}));a.download=r.name;document.body.appendChild(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove();},3000);$('#bkMsg').textContent='Saving '+r.name+'. Keep a copy on a USB stick.';};
+$('#bkImport').onclick=async()=>{const f=$('#bkFile').files[0];if(!f){$('#bkMsg').textContent='Choose a backup file first.';return;}let b;try{b=JSON.parse(await f.text());}catch(e){$('#bkMsg').textContent='That file could not be read.';return;}if(!confirm('Replace your current settings, names, songs and order of service with this backup?'))return;bkDone(await api('/api/backup/import',{bundle:b}));};
+$('#bkQuit').onclick=()=>api('/api/quit',{});$('#bkGuide').onclick=()=>{$('#setd').close();fsOpen();};
+
+function drawRestore(S){const b=$('#rsBar');if(!b)return;const r=S.restore;const k=r?JSON.stringify(r.lines)+r.saved:'';if(k===b.dataset.k)return;b.dataset.k=k;b.classList.toggle('hide',!r);
+  if(r)b.innerHTML='<div class="hr"><span class="grow">&#8634; Last time Sunday Control closed, the screen was showing <b>'+esc(r.lines.join(', '))+'</b>.</span><button class="btn sm live" id="rsDo">Put it back</button><button class="btn sm" id="rsNo">No thanks</button></div>';}
+setInterval(()=>{if(typeof ST!=='undefined'&&ST)drawRestore(ST);},1500);
+
+let FS_STOP=null;
+async function fsDraw(){
+  const sm=await api('/api/sermon/get',{});const c=(sm&&sm.cfg)||{};
+  const bib=ST&&ST.bible&&ST.bible.loaded,outOk=$('#chipOut').classList.contains('ok');
+  const sp=c.stt==='deepgram'?(c.has_dgkey?[true,'Deepgram is set up.']:[false,'Deepgram is chosen but has no key yet.']):(c.whisper&&c.model?[true,'Whisper is set up on this computer.']:[false,'Not set up yet. Pick Deepgram (online) or Whisper (on this computer).']);
+  const rows=[
+    [bib,'A Bible',bib?'Loaded: '+esc(ST.bible.name)+'.':'Load a Bible file so scriptures can be shown.',['fsBible','Load a Bible']],
+    [sp[0],'Turn speech into words',sp[1],['fsSpeech','Choose']],
+    [outOk,'The Output screen',outOk?'Connected.':'Open it and drag that window onto the projector.',['fsOut','Open Output']],
+    [null,'Test the microphone','Press the button, then speak. The bar should move.',['fsMic','Test'],'<div class="meter"><i id="fsMeter"></i></div><small id="fsMicMsg"></small>'],
+    [true,'Backups','Made automatically every day. You can also save a copy to a USB stick.',['fsBk','Open backup']]];
+  $('#fsList').innerHTML=rows.map(r=>'<div class="pfrow"><span class="pfi '+(r[0]===null?'info':r[0]?'ok':'warn')+'">'+(r[0]===null?'?':r[0]?'\u2714':'!')+'</span><div class="grow"><b>'+r[1]+'</b><small>'+r[2]+'</small>'+(r[4]||'')+'</div><button class="btn sm" id="'+r[3][0]+'">'+r[3][1]+'</button></div>').join('');
+}
+function fsOpen(){fsDraw();$('#fsd').showModal();}
+function fsClose(){if(FS_STOP)FS_STOP();$('#fsd').close();}
+$('#fsDone').onclick=async()=>{await api('/api/settings',{setup_done:true});fsClose();};
+$('#fsPre').onclick=()=>{fsClose();$('#pfd').showModal();pfRun();};
+async function fsMic(){const msg=$('#fsMicMsg'),bar=$('#fsMeter');if(FS_STOP)FS_STOP();let st;try{st=await navigator.mediaDevices.getUserMedia({audio:true});}catch(e){msg.textContent='The microphone could not be opened: '+(e.name==='NotAllowedError'?'it is blocked. Allow it in Windows, Privacy, Microphone.':'none found.');return;}
+  const ac=new (window.AudioContext||window.webkitAudioContext)(),an=ac.createAnalyser();an.fftSize=512;ac.createMediaStreamSource(st).connect(an);const buf=new Uint8Array(an.fftSize);let peak=0,on=true;msg.textContent='Listening for 6 seconds\u2026';
+  const tick=()=>{if(!on)return;an.getByteTimeDomainData(buf);let m=0;for(const v of buf)m=Math.max(m,Math.abs(v-128));peak=Math.max(peak,m);bar.style.width=Math.min(100,m*1.6)+'%';requestAnimationFrame(tick);};tick();
+  const stop=()=>{on=false;st.getTracks().forEach(t=>t.stop());ac.close();bar.style.width='0';FS_STOP=null;};FS_STOP=stop;
+  setTimeout(()=>{if(!on)return;stop();msg.textContent=peak>12?'Heard you clearly. The microphone works.':'Almost no sound came in. Check the microphone is on and chosen in Windows.';},6000);}
+document.addEventListener('click',async e=>{
+  const t=e.target.closest?e.target.closest('button'):null;if(!t)return;
+  if(t.dataset.pff){$('#pfd').close();PF_FIX[t.dataset.pff][1]();return;}
+  if(t.dataset.bkr){if(confirm('Replace your current settings, names, songs and order of service with this backup?'))bkDone(await api('/api/backup/restore',{name:t.dataset.bkr}));return;}
+  if(t.id==='rsDo'){const r=await api('/api/restore/do',{});if(r&&!r.ok)alert(r.error);return;}
+  if(t.id==='rsNo'){await api('/api/restore/dismiss',{});return;}
+  if(t.id==='fsBible'){fsClose();openSet('bib');}else if(t.id==='fsSpeech'){fsClose();openSet('sm');}else if(t.id==='fsOut'){$('#openout').click();setTimeout(fsDraw,2500);}else if(t.id==='fsMic'){fsMic();}else if(t.id==='fsBk'){fsClose();openSet('bk');}
+});
+setTimeout(()=>{if(!ST||!ST.settings||ST.settings.setup_done)return;if(ST.bible&&ST.bible.loaded){api('/api/settings',{setup_done:true});return;}fsOpen();},6500);
 startPoll(render);setInterval(drawTimer,250);setInterval(outputs,2000);outputs();
 </script></body></html>"""
 
