@@ -47,7 +47,7 @@ import urllib.parse
 import urllib.request
 from urllib.parse import parse_qs, quote, urlparse
 
-APP_VERSION = "1.4.6"
+APP_VERSION = "1.4.7"
 def _data_root():
     """Where the app keeps its files: %APPDATA% on Windows, Application Support on a Mac, ~/.config on Linux."""
     if os.environ.get("APPDATA"):
@@ -3497,6 +3497,8 @@ def spoken_refs(text):
         ch = tk[j][1]
         j += 1
         verse = v2 = None
+        if j + 1 < n and tk[j] in (("w", "and"), ("w", "at"), ("w", "in"), ("w", "from")) and tk[j + 1][0] == "w" and tk[j + 1][1] in ("verse", "verses", "versus"):
+            j += 1                                                       # "Psalm 49 and verse 20"
         if book in ONE_CHAPTER:
             verse, ch = ch, 1
         if verse is not None:
@@ -3504,6 +3506,8 @@ def spoken_refs(text):
         elif j < n and tk[j] == ("p", ":"):
             if j + 1 < n and tk[j + 1][0] == "n":
                 verse, j = tk[j + 1][1], j + 2
+            elif j + 2 < n and tk[j + 1][0] == "w" and tk[j + 1][1] in ("verse", "verses", "versus") and tk[j + 2][0] == "n":
+                verse, j = tk[j + 2][1], j + 3                           # "Psalm 49, verse 20"
         elif j < n and tk[j][0] == "w" and tk[j][1] in ("verse", "verses", "versus"):
             if j + 1 < n and tk[j + 1][0] == "n":
                 verse, j = tk[j + 1][1], j + 2
@@ -3739,8 +3743,12 @@ def heard_scan(text, prev=""):
         except ValueError:
             pass
     if mode_txt != "off":
+        recent = " ".join(x["text"] for x in SERMON["segs"][-8:])           # live phrases are short: a long verse spans several of them
+        if text[-30:] not in recent[-60:]:
+            recent += " " + text
+        wide = " ".join(recent.split()[-34:])
         for bid, bb in list(BIBLES.items()):
-            found = quoted_verses(ctx, bb)
+            found = quoted_verses(ctx, bb) or (quoted_verses(wide, bb) if len(wide.split()) > len(ctx.split()) else [])
             if not found:
                 continue
             sc, book, c, v = found[0]
