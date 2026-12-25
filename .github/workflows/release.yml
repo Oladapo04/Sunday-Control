@@ -98,7 +98,7 @@ jobs:
 
   # The Mac and Linux builds are new. If either goes red, the Windows release is not held up.
   macos:
-    runs-on: macos-14
+    runs-on: macos-latest
     continue-on-error: true
     steps:
       - uses: actions/checkout@v4
