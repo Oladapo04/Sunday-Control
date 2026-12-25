@@ -47,8 +47,20 @@ import urllib.parse
 import urllib.request
 from urllib.parse import parse_qs, quote, urlparse
 
-APP_VERSION = "1.4.5"
-_DATA_ROOT = os.environ.get("APPDATA") or os.path.join(os.path.expanduser("~"), ".config")
+APP_VERSION = "1.4.6"
+def _data_root():
+    """Where the app keeps its files: %APPDATA% on Windows, Application Support on a Mac, ~/.config on Linux."""
+    if os.environ.get("APPDATA"):
+        return os.environ["APPDATA"]
+    home = os.path.expanduser("~")
+    if sys.platform == "darwin":
+        return os.path.join(home, "Library", "Application Support")
+    return os.environ.get("XDG_CONFIG_HOME") or os.path.join(home, ".config")
+
+
+if sys.platform == "darwin":                                       # an app opened from the Dock does not see Homebrew's folders
+    os.environ["PATH"] = os.pathsep.join([os.environ.get("PATH", "")] + [d for d in ("/opt/homebrew/bin", "/usr/local/bin") if os.path.isdir(d)])
+_DATA_ROOT = _data_root()
 APP_DIR = os.path.join(_DATA_ROOT, "Sunday Control")
 _OLD_DIR = os.path.join(_DATA_ROOT, "CHOP Generator", "Sunday Control")      # where earlier versions kept their files
 if not os.path.isdir(APP_DIR) and os.path.isdir(_OLD_DIR) and not os.environ.get("SUNDAY_NO_MIGRATE"):
@@ -1041,7 +1053,7 @@ def api_update(req):
             threading.Thread(target=update_check, daemon=True).start()
     elif a in ("page", "download"):
         page = UPD["page"] if UPD["page"].startswith("https://github.com/" + UPDATE_REPO + "/") else f"https://github.com/{UPDATE_REPO}/releases/latest"
-        url = f"https://github.com/{UPDATE_REPO}/releases/latest/download/Sunday_Control_Setup.exe" if a == "download" else page
+        url = f"https://github.com/{UPDATE_REPO}/releases/latest/download/Sunday_Control_Setup.exe" if (a == "download" and os.name == "nt") else page
         if os.environ.get("SUNDAY_NO_BROWSER"):
             return {"ok": True, "opened": url}
         webbrowser.open(url)
@@ -4050,7 +4062,8 @@ def _find_worker():
         p = shutil.which(exe)
         if p:
             found["whisper" if exe.startswith("whisper") else "ffmpeg"].append(p)
-    skip = {"windows", "$recycle.bin", "node_modules", ".git", "appdata", "system volume information", "winsxs", "site-packages", ".cache", "proc", "sys"}
+    skip = {"library"} if sys.platform == "darwin" else set()
+    skip |= {"windows", "$recycle.bin", "node_modules", ".git", "appdata", "system volume information", "winsxs", "site-packages", ".cache", "proc", "sys"}
     deadline = time.time() + 35
     for root, depth in roots:
         base_depth = root.rstrip("\\/").count(os.sep)
@@ -5541,6 +5554,9 @@ def _is_ours(port):
 
 def _find_browser():
     cands = []
+    if sys.platform == "darwin":
+        for app, exe in (("Google Chrome", "Google Chrome"), ("Microsoft Edge", "Microsoft Edge"), ("Brave Browser", "Brave Browser"), ("Chromium", "Chromium")):
+            cands.append(f"/Applications/{app}.app/Contents/MacOS/{exe}")
     for base in (os.environ.get("ProgramFiles(x86)"), os.environ.get("ProgramFiles"), os.environ.get("LOCALAPPDATA")):
         if base:
             cands += [os.path.join(base, "Microsoft", "Edge", "Application", "msedge.exe"),

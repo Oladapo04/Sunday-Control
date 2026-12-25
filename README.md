@@ -1,6 +1,6 @@
 # Sunday Control
 
-A free church-service operator console for Windows. It runs on your own computer, in its own window, **with no internet needed**, and sits alongside ProPresenter (or works on its own).
+A free church-service operator console for Windows (and, new, Mac and Linux). It runs on your own computer, in its own window, **with no internet needed**, and sits alongside ProPresenter (or works on its own).
 
 ![Song lyrics on the output screen](docs/img/lyrics.jpg)
 
@@ -33,6 +33,21 @@ Everything runs locally. Nothing is sent anywhere unless you switch on the optio
 Prefer no installer? Download **Sunday_Control_Portable.zip**, unzip it anywhere (a USB stick is fine) and run `Sunday_Control.exe`.
 
 The window uses its own built-in browser engine, so it does not depend on Edge, Chrome or the internet. That is why the download is a few hundred MB.
+
+### Mac (new, Apple Silicon)
+
+1. Download **Sunday_Control_Mac.zip** from the [Releases page](../../releases/latest) and unzip it. Drag **Sunday_Control** into your Applications folder.
+2. The first time, **right-click it and choose Open**, then press Open again. (The app is not signed by Apple, so a double-click is refused once.) If the Mac says it is damaged, open Terminal and run `xattr -dr com.apple.quarantine /Applications/Sunday_Control.app`.
+3. Allow the **microphone** when the Mac asks.
+4. For video conversion and recordings, install ffmpeg once: `brew install ffmpeg`.
+
+### Linux (new, 64-bit, Ubuntu 22.04 or newer)
+
+1. Download **Sunday_Control_Linux.tar.gz** and unpack it: `tar xzf Sunday_Control_Linux.tar.gz`.
+2. Run `./Sunday_Control_Linux/install.sh` once to add it to your applications menu, or start `Sunday_Control_Linux/Sunday_Control/Sunday_Control` directly.
+3. For video conversion and recordings: `sudo apt install ffmpeg`.
+
+The Mac and Linux versions are new and have so far only been tested by automatic checks, not on a church computer. ProPresenter itself runs on Mac and Windows only, so the ProPresenter links work only where it runs. Please [report anything odd](../../issues).
 
 ## Videos
 
@@ -87,7 +102,7 @@ python src/sunday_control.pyw --browser  # use Edge/Chrome instead of the built-
 
 Without PySide6 installed it still runs and opens in a browser app window.
 
-To build the Windows app yourself: `build\build_windows.bat` (needs Python 3.10+). To make the installer, also install [Inno Setup](https://jrsoftware.org/isinfo.php) and compile `installer/sunday_control.iss`.
+To build the app yourself: on Windows `build\build_windows.bat`; on a Mac or Linux `pip install -r requirements.txt pyinstaller && python build/build.py` (needs Python 3.10+). To make the installer, also install [Inno Setup](https://jrsoftware.org/isinfo.php) and compile `installer/sunday_control.iss`.
 
 ## Publishing a new version
 
