@@ -47,7 +47,7 @@ import urllib.parse
 import urllib.request
 from urllib.parse import parse_qs, quote, urlparse
 
-APP_VERSION = "1.4.4"
+APP_VERSION = "1.4.5"
 _DATA_ROOT = os.environ.get("APPDATA") or os.path.join(os.path.expanduser("~"), ".config")
 APP_DIR = os.path.join(_DATA_ROOT, "Sunday Control")
 _OLD_DIR = os.path.join(_DATA_ROOT, "CHOP Generator", "Sunday Control")      # where earlier versions kept their files
@@ -1589,6 +1589,7 @@ LIVE = {"mode": "blank", "label": "", "qid": None, "page": 0, "pagecount": 0, "t
 LIVE_PAGES = []
 PASSAGE = {"book": None, "label": "", "verses": [], "qid": None, "ranges": None}
 RECENT = []
+HIST = []                       # scriptures that were on screen before the current one (newest first)
 OUT_SEEN = {}
 QUEUE = []
 RUNSHEET = {"items": []}
@@ -1705,6 +1706,11 @@ def redraw_live():
 def show_passage(label, verses, qid=None, book=None, vid=None, ranges=None):
     """Put a passage on the screen: one verse at a time (default) or several verses per screen."""
     global LIVE_PAGES
+    if LIVE.get("mode") == "scripture" and LIVE.get("plabel") and (LIVE["plabel"], LIVE.get("vid")) != (label, vid):
+        old = LIVE["plabel"] + (f" {BIBLES[LIVE['vid']].abbr}" if LIVE.get("vid") in BIBLES else "")
+        HIST[:] = [x for x in HIST if x["q"] != old]
+        HIST.insert(0, {"q": old, "label": LIVE["plabel"]})
+        del HIST[8:]
     PASSAGE.update(book=book, label=label, verses=verses, qid=qid, ranges=ranges)
     first, last = verses[0], verses[-1]
     LIVE.update(qid=qid, scale=1.0, plabel=label, pstart=[first["c"], first["n"]], pend=[last["c"], last["n"]], vid=vid)
@@ -1892,6 +1898,13 @@ def api_show(req):
         del RECENT[12:]
         bump()
     return {"ok": True}
+
+
+def api_prevscr(req):
+    """Bring back the scripture that was on screen before this one (press again to flip back)."""
+    if not HIST:
+        raise ValueError("There is no earlier scripture to go back to.")
+    return api_show({"q": HIST[0]["q"]})
 
 
 def api_queue_add(req):
@@ -2410,7 +2423,7 @@ DISPLAY_KEY = _display_key()
 def snapshot(role):
     with LOCK:
         snap = {"v": VER[0], "now": time.time(), "live": dict(LIVE), "queue": list(QUEUE),
-                "camstat": dict(CAMSTAT), "qv": QV[0], "sv": SV[0], "timer": dict(TIMER), "runsheet": dict(RUNSHEET), "settings": dict(SETTINGS), "ffok": bool(ffmpeg_path()), "update": update_public(), "lt": dict(LT), "tk": dict(TK), "smsg": dict(STAGEMSG), "heard": [dict(x) for x in HEARD[:12]], "recent": list(RECENT), "pp": pp_public(), "events": list(EVENTS),
+                "camstat": dict(CAMSTAT), "qv": QV[0], "sv": SV[0], "timer": dict(TIMER), "runsheet": dict(RUNSHEET), "settings": dict(SETTINGS), "ffok": bool(ffmpeg_path()), "update": update_public(), "lt": dict(LT), "tk": dict(TK), "smsg": dict(STAGEMSG), "hist": [dict(x) for x in HIST[:1]], "heard": [dict(x) for x in HEARD[:12]], "recent": list(RECENT), "pp": pp_public(), "events": list(EVENTS),
                 "bible": {"loaded": BIBLE.loaded, "name": BIBLE.abbr or BIBLE.name, "verses": BIBLE.count, "books": len(BIBLE.books),
                           "active": ACTIVE["id"], "compare": ACTIVE["compare"],
                           "versions": [{"id": x.id, "abbr": x.abbr, "name": x.name, "verses": x.count, "books": len(x.books)}
@@ -2669,7 +2682,7 @@ SESS_PATH = os.path.join(APP_DIR, "sermon_session.json")
 SERM_TMP = os.path.join(APP_DIR, "sermon_tmp")
 CNW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 SC = {"whisper": "", "model": "", "ffmpeg": "", "lang": "en", "threads": 4, "apikey": "", "claude": "claude-sonnet-5-5", "use_ai": True, "vocab": "", "careful": True, "speed": "fast", "model_rec": "",
-      "stt": "local", "dgkey": "", "dgmodel": "nova-3",
+      "stt": "local", "dgkey": "", "dgmodel": "nova-3", "dgstream": True,
       "ai": "claude", "gkey": "", "gmodel": "gemini-flash-latest", "ourl": "http://127.0.0.1:11434", "omodel": "llama3.2:3b"}
 _sc = _read(SERM_PATH, {})
 if isinstance(_sc, dict):
@@ -2953,6 +2966,267 @@ def _dg_text(wav):
     with open(wav, "rb") as f:
         data = f.read()
     return re.sub(r"\s+", " ", _dg_alt(_dg_post(_dg_url(), data, "audio/wav", len(data), 60)).get("transcript", "")).strip()
+
+
+# ---- Deepgram live streaming: one WebSocket held open while the microphone is listening ----
+import base64, hashlib, socket, ssl, struct
+
+
+class _WS:
+    """A very small WebSocket client (client side only), written with the standard library."""
+    def __init__(self, url, headers, timeout=15):
+        u = urllib.parse.urlparse(url)
+        tls = u.scheme in ("wss", "https")
+        host, port = u.hostname, u.port or (443 if tls else 80)
+        raw = socket.create_connection((host, port), timeout=timeout)
+        self.sock = ssl.create_default_context().wrap_socket(raw, server_hostname=host) if tls else raw
+        key = base64.b64encode(os.urandom(16)).decode()
+        path = (u.path or "/") + ("?" + u.query if u.query else "")
+        hs = [f"GET {path} HTTP/1.1", f"Host: {u.netloc}", "Upgrade: websocket", "Connection: Upgrade", f"Sec-WebSocket-Key: {key}", "Sec-WebSocket-Version: 13"]
+        hs += [f"{k}: {v}" for k, v in headers.items()]
+        self.sock.sendall(("\r\n".join(hs) + "\r\n\r\n").encode())
+        buf = b""
+        while b"\r\n\r\n" not in buf:
+            c = self.sock.recv(4096)
+            if not c:
+                break
+            buf += c
+            if len(buf) > 65536:
+                break
+        head, _, self._rest = buf.partition(b"\r\n\r\n")
+        line = head.split(b"\r\n")[0].decode("latin1", "replace")
+        m = re.match(r"HTTP/1\.\d (\d+)", line)
+        self.status = int(m.group(1)) if m else 0
+        if self.status != 101:
+            self.close()
+            raise ValueError(str(self.status or "no answer"))
+        self.sock.settimeout(1.0)
+        self.closed = False
+        self._lock = threading.Lock()
+
+    def _read(self, n):
+        out = b""
+        while len(out) < n:
+            if self._rest:
+                take, self._rest = self._rest[:n - len(out)], self._rest[n - len(out):]
+                out += take
+                continue
+            try:
+                c = self.sock.recv(n - len(out))
+            except socket.timeout:
+                if self.closed:
+                    raise OSError("closed")
+                if not out:
+                    raise
+                continue
+            if not c:
+                raise OSError("connection closed")
+            out += c
+        return out
+
+    def send(self, data, op=2):
+        if isinstance(data, str):
+            data, op = data.encode(), 1
+        n = len(data)
+        head = bytes([0x80 | op])
+        head += bytes([0x80 | n]) if n < 126 else (b"\xfe" + struct.pack(">H", n) if n < 65536 else b"\xff" + struct.pack(">Q", n))
+        mask = os.urandom(4)
+        body = bytes(b ^ mask[i % 4] for i, b in enumerate(data)) if n < 4096 else _xor_mask(data, mask)
+        with self._lock:
+            self.sock.sendall(head + mask + body)
+
+    def recv(self):
+        """Next text message, or None on a quiet second. Raises OSError when the connection is gone."""
+        msg, first = b"", None
+        while True:
+            try:
+                h = self._read(2)
+            except socket.timeout:
+                return None
+            fin, op, ln = h[0] & 0x80, h[0] & 0x0F, h[1] & 0x7F
+            if ln == 126:
+                ln = struct.unpack(">H", self._read(2))[0]
+            elif ln == 127:
+                ln = struct.unpack(">Q", self._read(8))[0]
+            data = self._read(ln) if ln else b""
+            if op == 8:
+                raise OSError("closed by Deepgram")
+            if op == 9:
+                self.send(data, 10)
+                continue
+            if op == 10:
+                continue
+            if op in (1, 2):
+                first = op
+            msg += data
+            if fin:
+                return msg.decode("utf8", "replace") if first == 1 else ""
+
+    def close(self):
+        self.closed = True
+        try:
+            self.sock.close()
+        except OSError:
+            pass
+
+
+def _xor_mask(data, mask):
+    k = (mask * (len(data) // 4 + 1))[:len(data)]
+    return (int.from_bytes(data, "big") ^ int.from_bytes(k, "big")).to_bytes(len(data), "big")
+
+
+class DGLive:
+    """Streams the microphone to Deepgram and files each finished phrase as it arrives."""
+    def __init__(self):
+        self.q = queue.Queue(maxsize=400)
+        self.on = False
+        self.t0 = 0.0
+        self.base = 0
+        self.thread = None
+        self.ws = None
+        self.up = False
+
+    def start(self):
+        self.stop()
+        self.q = queue.Queue(maxsize=400)
+        self.on = True
+        self.t0 = time.time()
+        self.base = SERMON["base"]
+        SERMON["interim"] = ""
+        self.thread = threading.Thread(target=self._run, daemon=True)
+        self.thread.start()
+
+    def stop(self):
+        was = self.on
+        self.on = False
+        if was and self.thread:
+            self.q.put(None)
+            self.thread.join(4)
+        SERMON["interim"] = ""
+
+    def push(self, pcm):
+        if self.on:
+            try:
+                self.q.put_nowait(pcm)
+            except queue.Full:
+                pass
+
+    def _url(self):
+        u = _dg_url([("encoding", "linear16"), ("sample_rate", "16000"), ("channels", "1"), ("interim_results", "true"),
+                     ("endpointing", "400"), ("utterance_end_ms", "1000")])
+        return re.sub(r"^http", "ws", u)
+
+    def _err(self, msg):
+        with LOCK:
+            SERMON["err"] = msg
+            sbump()
+
+    def _run(self):
+        fails = 0
+        while self.on:
+            try:
+                ws = _WS(self._url(), {"Authorization": "Token " + SC["dgkey"]})
+            except ValueError as e:
+                code = str(e)
+                if code in ("401", "403"):
+                    self._err("Deepgram did not accept the key. Check that you pasted all of it.")
+                    self.on = False
+                    return
+                if code == "402":
+                    self._err("Your Deepgram credit has run out. Add credit on the Deepgram website.")
+                    self.on = False
+                    return
+                fails += 1
+                self._err("Could not start live listening with Deepgram (" + code + "). Trying again...")
+            except OSError as e:
+                fails += 1
+                self._err("Could not reach Deepgram. Check the internet connection. " + str(e)[:60])
+            else:
+                fails = 0
+                self.ws = ws
+                self._err("")
+                self._session(ws)
+                ws.close()
+            if fails >= 6:
+                self._err("Live listening could not connect to Deepgram. Press Stop, then Listen to try again.")
+                self.on = False
+                return
+            for _ in range(min(10, 2 + fails * 2)):
+                if not self.on:
+                    return
+                time.sleep(0.5)
+
+    def _session(self, ws):
+        stop = threading.Event()
+
+        def sender():
+            last = time.time()
+            try:
+                while not stop.is_set():
+                    try:
+                        d = self.q.get(timeout=3)
+                    except queue.Empty:
+                        ws.send(json.dumps({"type": "KeepAlive"}))
+                        continue
+                    if d is None:
+                        ws.send(json.dumps({"type": "CloseStream"}))
+                        return
+                    ws.send(d)
+            except OSError:
+                stop.set()
+
+        th = threading.Thread(target=sender, daemon=True)
+        th.start()
+        closing_at = 0
+        try:
+            while not stop.is_set():
+                if not self.on and not closing_at:
+                    closing_at = time.time()
+                if closing_at and time.time() - closing_at > 3:
+                    break
+                m = ws.recv()
+                if m:
+                    self._msg(m)
+        except OSError:
+            pass
+        finally:
+            stop.set()
+            self.q.put(None) if not self.on else None
+
+    def _msg(self, m):
+        try:
+            j = json.loads(m)
+        except ValueError:
+            return
+        if j.get("type") != "Results":
+            return
+        try:
+            alt = j["channel"]["alternatives"][0]
+        except (KeyError, IndexError, TypeError):
+            alt = {}
+        text = re.sub(r"\s+", " ", alt.get("transcript", "") or "").strip()
+        if not j.get("is_final"):
+            if text != SERMON.get("interim", ""):
+                SERMON["interim"] = text
+                now = time.time()
+                if now - getattr(self, "_ib", 0) > 0.35:
+                    self._ib = now
+                    sbump()
+            return
+        SERMON["interim"] = ""
+        if text:
+            _add_seg(text, self.base + max(0.0, float(j.get("start") or 0) if j.get("start") is not None else time.time() - self.t0), live=True)
+        else:
+            sbump()
+
+
+DGL = DGLive()
+
+
+def dg_stream_push(raw):
+    DGL.push(raw)
+    return {"ok": True}
+
 
 
 def _transcribe_file_dg(path):
@@ -3759,7 +4033,7 @@ def api_sermon_get(req):
     return {"ok": True, "cfg": cfg, "segs": SERMON["segs"], "a": a, "aerr": SERMON["aerr"], "ai_busy": SERMON["ai_busy"], "note": SERMON["note"],
             "noting": SERMON["noting"], "status": SERMON["status"], "err": SERMON["err"], "mic": SERMON["mic"], "queue": SERMON["queue"], "lag": SERMON.get("lag"),
             "progress": SERMON["progress"], "found": SERMON["found"], "finding": SERMON["finding"], "check": SERMON["check"], "ai_on": ai_ready(),
-            "sv": SV[0]}
+            "sv": SV[0], "interim": SERMON.get("interim", "")}
 
 
 def api_sermon_settings(req):
@@ -3784,6 +4058,8 @@ def api_sermon_settings(req):
         SC["stt"] = req["stt"]
     if "dgkey" in req and req["dgkey"] is not None:
         SC["dgkey"] = re.sub(r"\s", "", str(req["dgkey"]))[:200]
+    if "dgstream" in req:
+        SC["dgstream"] = bool(req["dgstream"])
     if "dgmodel" in req:
         SC["dgmodel"] = re.sub(r"[^A-Za-z0-9._-]", "", str(req["dgmodel"]))[:30] or "nova-3"
     if "gkey" in req and req["gkey"] is not None:
@@ -3862,17 +4138,27 @@ def api_sermon_check(req):
 
 def api_sermon_mic(req):
     on = bool(req.get("on"))
+    stream = False
     if on:
-        for k, n in (("whisper", "the whisper program"), ("model", "the whisper model file")):
-            if not (SC[k] and os.path.isfile(SC[k])):
-                raise ValueError(f"Set {n} first (open Settings, Sermon tab, and press Find them for me).")
+        if SC.get("stt") == "deepgram":
+            if not SC.get("dgkey"):
+                raise ValueError("Add your Deepgram key in Settings, Sermon tab, first.")
+        else:
+            for k, n in (("whisper", "the whisper program"), ("model", "the whisper model file")):
+                if not (SC[k] and os.path.isfile(SC[k])):
+                    raise ValueError(f"Set {n} first (open Settings, Sermon tab, and press Find them for me).")
         SERMON["base"] = SERMON["segs"][-1]["t"] + 10 if SERMON["segs"] else 0
         SERMON["err"] = ""
+        stream = SC.get("stt") == "deepgram" and bool(SC.get("dgstream", True))
+        if stream:
+            DGL.start()
+    elif DGL.on:
+        threading.Thread(target=DGL.stop, daemon=True).start()
     SERMON["mic"] = on
     sbump()
     if not on:
         threading.Thread(target=lambda: (time.sleep(2), SQ.empty() and ai_maybe(True)), daemon=True).start()
-    return {"ok": True}
+    return {"ok": True, "stream": stream}
 
 
 def api_sermon_clear(req):
@@ -4915,11 +5201,11 @@ def api_restore_dismiss(req):
 MASTER_POST = {"/api/lookup": api_lookup, "/api/show": api_show, "/api/queue/add": api_queue_add,
                "/api/queue/edit": api_queue_edit, "/api/step": api_step, "/api/display": api_display,
                "/api/scale": api_scale, "/api/settings": api_settings, "/api/goto": api_goto, "/api/pp": api_pp, "/api/search": api_search,
-               "/api/board": api_board, "/api/bgvideo": api_bgvideo, "/api/update": api_update, "/api/layout": api_layout, "/api/lt/save": api_lt_save, "/api/lt/delete": api_lt_delete, "/api/lt/show": api_lt_show, "/api/lt/hide": api_lt_hide, "/api/stagemsg": api_stagemsg, "/api/lt/style": api_lt_style, "/api/heard/act": api_heard_act, "/api/heard/set": api_heard_set, "/api/heard/try": api_heard_try, "/api/heard/clear": api_heard_clear, "/api/tk/save": api_tk_save, "/api/tk/delete": api_tk_delete, "/api/tk/show": api_tk_show, "/api/tk/hide": api_tk_hide, "/api/tk/style": api_tk_style, "/api/media/convert": api_media_convert, "/api/sermon/get": api_sermon_get, "/api/sermon/settings": api_sermon_settings, "/api/sermon/find": api_sermon_find, "/api/sermon/check": api_sermon_check, "/api/sermon/mic": api_sermon_mic, "/api/sermon/clear": api_sermon_clear, "/api/sermon/dismiss": api_sermon_dismiss, "/api/sermon/send": api_sermon_send, "/api/sermon/note": api_sermon_note, "/api/quote/add": api_quote_add, "/api/quote/list": api_quote_list, "/api/quote/edit": api_quote_edit, "/api/quote/show": api_quote_show, "/api/quote/ppclear": api_quote_ppclear, "/api/cam": api_cam, "/api/cam/report": api_cam_report, "/api/song/list": api_song_list, "/api/song/save": api_song_save, "/api/song/delete": api_song_delete, "/api/song/setlist": api_song_setlist, "/api/deck/list": api_deck_list, "/api/deck/save": api_deck_save, "/api/deck/delete": api_deck_delete, "/api/deck/show": api_deck_show, "/api/media/rename": api_media_rename, "/api/media/order": api_media_order, "/api/media/delete": api_media_delete, "/api/media/show": api_media_show, "/api/media/ctl": api_media_ctl, "/api/theme/save": api_theme_save, "/api/theme/delete": api_theme_delete, "/api/plan/clear": api_plan_clear, "/api/plan/preview": api_plan_preview, "/api/plan/apply": api_plan_apply, "/api/bible/set": api_bible_set, "/api/bible/remove": api_bible_remove, "/api/extract": api_extract, "/api/runsheet": api_runsheet,
+               "/api/board": api_board, "/api/bgvideo": api_bgvideo, "/api/update": api_update, "/api/layout": api_layout, "/api/lt/save": api_lt_save, "/api/lt/delete": api_lt_delete, "/api/lt/show": api_lt_show, "/api/lt/hide": api_lt_hide, "/api/stagemsg": api_stagemsg, "/api/prevscr": api_prevscr, "/api/lt/style": api_lt_style, "/api/heard/act": api_heard_act, "/api/heard/set": api_heard_set, "/api/heard/try": api_heard_try, "/api/heard/clear": api_heard_clear, "/api/tk/save": api_tk_save, "/api/tk/delete": api_tk_delete, "/api/tk/show": api_tk_show, "/api/tk/hide": api_tk_hide, "/api/tk/style": api_tk_style, "/api/media/convert": api_media_convert, "/api/sermon/get": api_sermon_get, "/api/sermon/settings": api_sermon_settings, "/api/sermon/find": api_sermon_find, "/api/sermon/check": api_sermon_check, "/api/sermon/mic": api_sermon_mic, "/api/sermon/clear": api_sermon_clear, "/api/sermon/dismiss": api_sermon_dismiss, "/api/sermon/send": api_sermon_send, "/api/sermon/note": api_sermon_note, "/api/quote/add": api_quote_add, "/api/quote/list": api_quote_list, "/api/quote/edit": api_quote_edit, "/api/quote/show": api_quote_show, "/api/quote/ppclear": api_quote_ppclear, "/api/cam": api_cam, "/api/cam/report": api_cam_report, "/api/song/list": api_song_list, "/api/song/save": api_song_save, "/api/song/delete": api_song_delete, "/api/song/setlist": api_song_setlist, "/api/deck/list": api_deck_list, "/api/deck/save": api_deck_save, "/api/deck/delete": api_deck_delete, "/api/deck/show": api_deck_show, "/api/media/rename": api_media_rename, "/api/media/order": api_media_order, "/api/media/delete": api_media_delete, "/api/media/show": api_media_show, "/api/media/ctl": api_media_ctl, "/api/theme/save": api_theme_save, "/api/theme/delete": api_theme_delete, "/api/plan/clear": api_plan_clear, "/api/plan/preview": api_plan_preview, "/api/plan/apply": api_plan_apply, "/api/bible/set": api_bible_set, "/api/bible/remove": api_bible_remove, "/api/extract": api_extract, "/api/runsheet": api_runsheet,
                "/api/timer": api_timer, "/api/lan": api_lan,
                "/api/preflight": api_preflight, "/api/backup/export": api_backup_export, "/api/backup/import": api_backup_import, "/api/backup/list": api_backup_list,
                "/api/backup/restore": api_backup_restore, "/api/restore/do": api_restore_do, "/api/restore/dismiss": api_restore_dismiss}
-REMOTE_POST = {"/api/pp", "/api/search", "/api/bible/set", "/api/lookup", "/api/show", "/api/queue/add", "/api/queue/edit", "/api/step", "/api/display",
+REMOTE_POST = {"/api/prevscr", "/api/pp", "/api/search", "/api/bible/set", "/api/lookup", "/api/show", "/api/queue/add", "/api/queue/edit", "/api/step", "/api/display",
                "/api/scale", "/api/timer"}
 REMOTE_GET = {"/remote", "/output", "/stage", "/api/state", "/ping", "/api/chapter", "/api/outputs"}
 
@@ -5094,6 +5380,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, {"ok": False, "error": "That file is bigger than 600 MB. Please shrink the video first."})
         raw = self.rfile.read(n) if n else b""
         try:
+            if u.path == "/api/sermon/stream" and role == "master":
+                return self._send(200, dg_stream_push(raw))
             if u.path == "/api/sermon/audio" and role == "master":
                 return self._send(200, sermon_handle_audio(raw, u.query))
             if u.path == "/api/media/upload" and role == "master":
@@ -5889,6 +6177,7 @@ button.p{background:#6d4bb5}button.big{font-size:20px;padding:22px 10px}
 <div class="g"><button class="big" id="prev">&laquo; Back</button><button class="p big" id="next">Next verse &raquo;</button></div>
 <div class="g"><button id="iprev">&uarr; Previous item</button><button id="inext">Next item &darr;</button></div>
 <div class="g3"><button id="clear">Clear</button><button id="black">Black</button><button id="resume">Show again</button></div>
+<div class="g"><button id="prevScr">&#8630; Previous scripture</button><span></span></div>
 <div class="g3"><button id="ppprev">PP &laquo; Slide</button><button class="p" id="ppnext">PP Slide &raquo;</button><button id="ppclr">PP Clear</button></div>
 <div class="g3"><button id="sg1">Stage: 5 min</button><button id="sg2">Stage: 1 min</button><button id="sg3">Stage: Wrap up</button></div>
 <div class="g"><button id="sgh">Hide stage message</button><span></span></div>
@@ -5910,7 +6199,7 @@ $('#q').onkeydown=e=>{if(e.key==='Enter')$('#show').click();};
 $('#next').onclick=()=>go('/api/step',{what:'next'});$('#prev').onclick=()=>go('/api/step',{what:'prev'});
 $('#inext').onclick=()=>go('/api/step',{what:'item+'});$('#iprev').onclick=()=>go('/api/step',{what:'item-'});
 $('#rver').onchange=e=>go('/api/bible/set',{active:e.target.value});
-$('#clear').onclick=()=>go('/api/display',{mode:'blank'});$('#black').onclick=()=>go('/api/display',{mode:'black'});$('#resume').onclick=()=>go('/api/display',{mode:'resume'});
+$('#prevScr').onclick=()=>go('/api/prevscr',{});$('#clear').onclick=()=>go('/api/display',{mode:'blank'});$('#black').onclick=()=>go('/api/display',{mode:'black'});$('#resume').onclick=()=>go('/api/display',{mode:'resume'});
 $('#ppprev').onclick=()=>go('/api/pp',{a:'prev'});$('#ppnext').onclick=()=>go('/api/pp',{a:'next'});$('#ppclr').onclick=()=>go('/api/pp',{a:'clear_all'});
 $('#sg1').onclick=()=>go('/api/pp',{a:'stage_msg',text:'5 minutes left'});$('#sg2').onclick=()=>go('/api/pp',{a:'stage_msg',text:'1 minute left'});$('#sg3').onclick=()=>go('/api/pp',{a:'stage_msg',text:'Please wrap up'});$('#sgh').onclick=()=>go('/api/pp',{a:'stage_hide'});
 $('#tnext').onclick=()=>go('/api/timer',{cmd:'next'});$('#tex').onclick=()=>go('/api/timer',{cmd:'extend',sec:60});
@@ -6538,6 +6827,7 @@ dialog::backdrop{background:rgba(6,7,9,.66);backdrop-filter:blur(2px)}
      <div><label class="l">Turn speech into words with</label><select id="sfStt" class="sel"><option value="local">This computer (Whisper: free, works offline)</option><option value="deepgram">Deepgram (online: most accurate)</option></select></div>
      <div id="dgPane" class="hide"><div class="two"><div><label class="l">Deepgram key <span id="sfDKeyS" class="kbd"></span></label><input type="password" id="sfDK" class="lyrform-in" style="width:100%" autocomplete="off" placeholder="paste to set"></div>
       <div><label class="l">Deepgram model</label><input type="text" id="sfDM" class="lyrform-in" style="width:100%" placeholder="nova-3"></div></div>
+      <label class="kbd" style="display:block;margin-top:8px"><input type="checkbox" id="sfDS" checked> Show the words as they are spoken (live streaming, faster)</label>
       <p class="kbd" style="margin-top:6px">The sound is sent over the internet to Deepgram while you listen or upload a recording. Nothing is sent when it is switched to This computer. Whisper and ffmpeg below are not needed.</p></div>
      <div class="row"><button class="btn sm" id="smCheck">Check</button><span id="smFinding" class="kbd"></span></div>
      <div class="row lcl"><button class="btn sm" id="smFind">Find them for me</button></div>
@@ -6731,7 +7021,7 @@ dialog::backdrop{background:rgba(6,7,9,.66);backdrop-filter:blur(2px)}
    <div id="ppRouteErr" class="msg hide" style="margin-top:6px;font-size:13px"></div>
    <div class="row hide" id="verRow" style="margin-top:8px"><span class="kbd">Bible version</span><select id="verSel" class="sel"></select><span class="kbd">Compare with</span><select id="cmpSel" class="sel"></select></div>
    <div class="navrow"><button class="btn big" id="prev">&#8249; Back</button><button class="btn big pri" id="next">Next verse &#8250;</button></div>
-   <div class="row"><button class="btn" id="clear">Clear</button><button class="btn" id="black">Black</button><button class="btn" id="resume">Show again</button>
+   <div class="row"><button class="btn" id="clear">Clear</button><button class="btn" id="black">Black</button><button class="btn" id="resume">Show again</button><button class="btn" id="prevScr" title="Bring back the scripture that was on screen before this one">&#8630; Previous scripture</button>
     <span style="flex:1"></span><button class="btn sm" id="iprev" title="Previous queue item">&#8593; Item</button><button class="btn sm" id="inext" title="Next queue item">&#8595; Item</button>
     <button class="btn sm" id="smaller">A&minus;</button><button class="btn sm" id="bigger">A+</button></div>
    <details class="keys"><summary>Keyboard shortcuts</summary><div class="kbd"><kbd>&rarr;</kbd> / <kbd>Space</kbd> / <kbd>PgDn</kbd> next verse &nbsp; <kbd>&larr;</kbd> / <kbd>PgUp</kbd> back &nbsp; <kbd>&darr;</kbd> <kbd>&uarr;</kbd> next / previous queue item &nbsp; <kbd>C</kbd> clear &nbsp; <kbd>B</kbd> black &nbsp; <kbd>/</kbd> search</div></details></div></section></aside></div>
@@ -6801,7 +7091,7 @@ $('#q').onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();doShow(e.ctrlKey||e
 /* ---------- screen controls ---------- */
 const step=w=>api('/api/step',{what:w}).then(r=>{if(!r.ok)say(r.error);});
 $('#next').onclick=()=>step('next');$('#prev').onclick=()=>step('prev');$('#inext').onclick=()=>step('item+');$('#iprev').onclick=()=>step('item-');
-$('#clear').onclick=()=>api('/api/display',{mode:'blank'});$('#black').onclick=()=>api('/api/display',{mode:'black'});$('#resume').onclick=()=>api('/api/display',{mode:'resume'});
+$('#prevScr').onclick=()=>api('/api/prevscr',{}).then(r=>{if(r&&!r.ok&&typeof toast==='function')toast(r.error);});$('#clear').onclick=()=>api('/api/display',{mode:'blank'});$('#black').onclick=()=>api('/api/display',{mode:'black'});$('#resume').onclick=()=>api('/api/display',{mode:'resume'});
 $('#bigger').onclick=()=>api('/api/scale',{delta:.1});$('#smaller').onclick=()=>api('/api/scale',{delta:-.1});
 $('#vOne').onclick=()=>api('/api/settings',{view:'verse'});$('#vMany').onclick=()=>api('/api/settings',{view:'group'});
 addEventListener('keydown',e=>{
@@ -7055,7 +7345,7 @@ async function smDevices(){if(!navigator.mediaDevices||!navigator.mediaDevices.e
 function smFill(id,val){const e=$(id);if(document.activeElement!==e&&e.value!==String(val==null?'':val))e.value=val==null?'':val;}
 function smRender(){const d=SMD;if(!d)return;
   const key=JSON.stringify([d,SMP,SM.on]);if(key===SMKEY)return;SMKEY=key;
-  const c=d.cfg;smFill('#sfW',c.whisper);smFill('#sfM',c.model);smFill('#sfF',c.ffmpeg);smFill('#sfL',c.lang);smFill('#sfT',c.threads);smFill('#sfC',c.claude);smFill('#sfV',c.vocab);smFill('#sfMR',c.model_rec);$('#sfSpeed').value=c.speed||'fast';{const m=(c.model||'').toLowerCase();$('#smTip').textContent=!m?'':m.includes('tiny')?'This is the smallest model: fast, but many mistakes. Use small.en or medium.en.':m.includes('base')?'A small model: expect mistakes on names and fast speech. small.en or medium.en are much more accurate.':m.includes('turbo')?'The best choice: close to the most accurate model and much faster than the other large ones.':m.includes('small')?'A good balance for live use.':(m.includes('medium')||m.includes('large'))?'Very accurate, but needs a fast computer to keep up live.':'';}$('#sfAI').checked=!!c.use_ai;if(document.activeElement.id!=='sfStt')$('#sfStt').value=c.stt||'local';$('#sfDKeyS').textContent=c.has_dgkey?'(a key is saved)':'(none yet)';smFill('#sfDM',c.dgmodel);sttShow();$('#sfKeyS').textContent=c.has_key?'(a key is saved)':'(none yet)';$('#sfGKeyS').textContent=c.has_gkey?'(a key is saved)':'(none yet)';smFill('#sfGM',c.gmodel);smFill('#sfOM',c.omodel);smFill('#sfOU',c.ourl);if(document.activeElement.id!=='sfProv')$('#sfProv').value=c.ai||'claude';pvShow();
+  const c=d.cfg;$('#sfDS').checked=c.dgstream!==false;smFill('#sfW',c.whisper);smFill('#sfM',c.model);smFill('#sfF',c.ffmpeg);smFill('#sfL',c.lang);smFill('#sfT',c.threads);smFill('#sfC',c.claude);smFill('#sfV',c.vocab);smFill('#sfMR',c.model_rec);$('#sfSpeed').value=c.speed||'fast';{const m=(c.model||'').toLowerCase();$('#smTip').textContent=!m?'':m.includes('tiny')?'This is the smallest model: fast, but many mistakes. Use small.en or medium.en.':m.includes('base')?'A small model: expect mistakes on names and fast speech. small.en or medium.en are much more accurate.':m.includes('turbo')?'The best choice: close to the most accurate model and much faster than the other large ones.':m.includes('small')?'A good balance for live use.':(m.includes('medium')||m.includes('large'))?'Very accurate, but needs a fast computer to keep up live.':'';}$('#sfAI').checked=!!c.use_ai;if(document.activeElement.id!=='sfStt')$('#sfStt').value=c.stt||'local';$('#sfDKeyS').textContent=c.has_dgkey?'(a key is saved)':'(none yet)';smFill('#sfDM',c.dgmodel);sttShow();$('#sfKeyS').textContent=c.has_key?'(a key is saved)':'(none yet)';$('#sfGKeyS').textContent=c.has_gkey?'(a key is saved)':'(none yet)';smFill('#sfGM',c.gmodel);smFill('#sfOM',c.omodel);smFill('#sfOU',c.ourl);if(document.activeElement.id!=='sfProv')$('#sfProv').value=c.ai||'claude';pvShow();
   const lst=(id,a)=>{$(id).innerHTML=(a||[]).map(p=>`<option value="${esc(p)}">`).join('');};lst('#smWL',d.found&&d.found.whisper);lst('#smML',d.found&&d.found.model);lst('#smFL',d.found&&d.found.ffmpeg);
   $('#smFinding').textContent=d.finding?'Searching this computer\u2026 (up to 30 seconds)':(d.found?'Found '+d.found.whisper.length+' whisper, '+d.found.model.length+' model, '+d.found.ffmpeg.length+' ffmpeg.':'');
   $('#smCheckOut').innerHTML=(d.check||[]).map(x=>`<div>${x.ok?'<span style="color:#3ecf8e">\u2713</span>':'<span style="color:#ef5350">\u2717</span>'} <b>${esc(x.label)}</b> \u00b7 ${esc(x.msg)}</div>`).join('');
@@ -7076,7 +7366,7 @@ function smFlag(d){const a=d.a,box=$('#smFlag'),top=box.scrollTop;const first=!O
     if(to==='hide'){await api('/api/sermon/dismiss',{id:q.id});return;}
     const r=await api('/api/sermon/send',{text:q.text,to:to==='add'?'':to});$('#smErr').textContent=r.ok?'':r.error;if(r.ok&&to==='add'){b.textContent='Added \u2713';}});});}
 function smTrans(d){const box=$('#smTrans'),near=box.scrollHeight-box.scrollTop-box.clientHeight<80,qs=d.a.quotes.map(q=>q.text);
-  box.innerHTML=(d.segs.length?'<div class="row" style="margin-bottom:8px"><button class="btn sm" id="smDl">Download transcript</button><span class="kbd">Select any words to send them to the screen.</span></div>':'')+(d.segs.length?d.segs.map(sg=>{let t=esc(sg.text);qs.forEach(q=>{const e=esc(q),i=t.toLowerCase().indexOf(e.toLowerCase());if(i>=0)t=t.slice(0,i)+'<mark>'+t.slice(i,i+e.length)+'</mark>'+t.slice(i+e.length);});return `<p class="tseg"><span class="ts">${smFmt(sg.t)}</span>${t}</p>`;}).join(''):'<div class="empty" style="padding:14px">Nothing transcribed yet.</div>');
+  box.innerHTML=(d.segs.length?'<div class="row" style="margin-bottom:8px"><button class="btn sm" id="smDl">Download transcript</button><span class="kbd">Select any words to send them to the screen.</span></div>':'')+(d.segs.length?d.segs.map(sg=>{let t=esc(sg.text);qs.forEach(q=>{const e=esc(q),i=t.toLowerCase().indexOf(e.toLowerCase());if(i>=0)t=t.slice(0,i)+'<mark>'+t.slice(i,i+e.length)+'</mark>'+t.slice(i+e.length);});return `<p class="tseg"><span class="ts">${smFmt(sg.t)}</span>${t}</p>`;}).join(''):(d.interim?'':'<div class="empty" style="padding:14px">Nothing transcribed yet.</div>'))+(d.interim?`<p class="tseg" style="opacity:.55"><span class="ts">&hellip;</span>${esc(d.interim)}</p>`:'');
   if(near)box.scrollTop=box.scrollHeight;const dl=$('#smDl');if(dl)dl.onclick=()=>smDown(d.segs.map(x=>'['+smFmt(x.t)+'] '+x.text).join('\n\n'),'sermon-transcript.txt');}
 function smNotes(d){const a=d.a,box=$('#smNotes');
   box.innerHTML=(d.ai_on?'':'<p class="kbd">Choose Claude, Gemini or Ollama in Settings, Sermon tab, to get a written summary and the points as they are made. Until then the Flagged tab uses simple checks and <b>Make the final note</b> gives a plain outline.</p>')+
@@ -7087,11 +7377,11 @@ function smNotes(d){const a=d.a,box=$('#smNotes');
 /* listening: the page cuts the microphone into pieces at pauses and the app writes each one out */
 async function smStart(){if(SM.on)return;const msg=$('#smErr');msg.textContent='';
   if(!navigator.mediaDevices){msg.textContent='Open this page on the computer itself (127.0.0.1) to use the microphone.';return;}
-  const r=await api('/api/sermon/mic',{on:true});if(!r.ok){msg.textContent=r.error;return;}
+  const r=await api('/api/sermon/mic',{on:true});if(!r.ok){msg.textContent=r.error;return;}SM.live=!!r.stream;
   try{const mic=$('#smMic').value;SM.stream=await navigator.mediaDevices.getUserMedia({audio:Object.assign({echoCancellation:false,noiseSuppression:false,autoGainControl:true},mic?{deviceId:{ideal:mic}}:{})});}
   catch(e){await api('/api/sermon/mic',{on:false});msg.textContent=e.name==='NotAllowedError'?'The microphone was blocked. Allow it for this address in the browser.'+(window.pywebview?' If it keeps happening in the app window, start Sunday_Control.exe with --browser at the end of its shortcut.':''):(e.name||'Error')+': '+(e.message||'');return;}
   smDevices();const AC=window.AudioContext||window.webkitAudioContext;try{SM.ctx=new AC({sampleRate:16000});}catch(e){SM.ctx=new AC();}SM.src=SM.ctx.createMediaStreamSource(SM.stream);SM.node=SM.ctx.createScriptProcessor(4096,1,1);SM.gain=SM.ctx.createGain();SM.gain.gain.value=0;
-  SM.buf=[];SM.n=0;SM.quiet=0;SM.start=Date.now();SM.sent=0;SM.on=true;{const sp=(SMD&&SMD.cfg.speed)||'fast',P={fast:[3,8,5600],balanced:[6,15,8000],careful:[10,25,8000]}[sp];SM.min=window.SM_TEST_MIN||P[0];SM.max=window.SM_TEST_MAX||P[1];SM.pause=P[2];}
+  SM.buf=[];SM.n=0;SM.quiet=0;SM.start=Date.now();SM.sent=0;SM.on=true;{const sp=(SMD&&SMD.cfg.speed)||'fast',P={fast:[3,8,5600],balanced:[6,15,8000],careful:[10,25,8000]}[sp];SM.min=window.SM_TEST_MIN||P[0];SM.max=window.SM_TEST_MAX||P[1];SM.pause=P[2];if(SM.live){SM.min=0.2;SM.max=0.25;SM.pause=1;}}
   SM.node.onaudioprocess=e=>{if(!SM.on||!SM.ctx)return;const d=e.inputBuffer.getChannelData(0),ratio=SM.ctx.sampleRate/16000,m=Math.floor(d.length/ratio),o=new Float32Array(m);let sq=0;
     for(let i=0;i<m;i++){const a=Math.floor(i*ratio),b=Math.max(a+1,Math.floor((i+1)*ratio));let t=0;for(let j=a;j<b;j++)t+=d[j];o[i]=t/(b-a);sq+=o[i]*o[i];}
     const rms=Math.sqrt(sq/Math.max(1,m));SM.lvl=rms;SM.buf.push(o);SM.n+=m;SM.quiet=rms<0.012?SM.quiet+m:0;
@@ -7099,9 +7389,9 @@ async function smStart(){if(SM.on)return;const msg=$('#smErr');msg.textContent='
   SM.src.connect(SM.node);SM.node.connect(SM.gain);SM.gain.connect(SM.ctx.destination);smRender();smMeter();}
 function smFlush(){if(!SM.n)return;const all=new Int16Array(SM.n);let k=0;SM.buf.forEach(b=>{for(let i=0;i<b.length;i++){const v=Math.max(-1,Math.min(1,b[i]));all[k++]=v<0?v*32768:v*32767;}});
   const t0=Math.max(0,(Date.now()-SM.start)/1000-SM.n/16000);SM.buf=[];SM.n=0;SM.quiet=0;
-  fetch('/api/sermon/audio?t0='+t0.toFixed(1)+'&t='+T,{method:'POST',headers:{'X-Token':T},body:all.buffer}).catch(()=>{});}
+  fetch((SM.live?'/api/sermon/stream?':'/api/sermon/audio?t0='+t0.toFixed(1)+'&')+'t='+T,{method:'POST',headers:{'X-Token':T},body:all.buffer}).catch(()=>{});}
 function smMeter(){const bar=$('#smMeter');if(!SM.on){bar.style.width='0';return;}bar.style.width=Math.min(100,Math.round(SM.lvl*600))+'%';requestAnimationFrame(smMeter);}
-async function smStop(){if(SM.on){SM.on=false;try{if(SM.n>=16000)smFlush();SM.node.onaudioprocess=null;SM.node.disconnect();SM.src.disconnect();}catch(e){}if(SM.stream)SM.stream.getTracks().forEach(t=>t.stop());try{SM.ctx.close();}catch(e){}SM.stream=null;SM.ctx=null;}
+async function smStop(){if(SM.on){SM.on=false;try{if(SM.n>=(SM.live?1:16000))smFlush();SM.node.onaudioprocess=null;SM.node.disconnect();SM.src.disconnect();}catch(e){}if(SM.stream)SM.stream.getTracks().forEach(t=>t.stop());try{SM.ctx.close();}catch(e){}SM.stream=null;SM.ctx=null;}
   await api('/api/sermon/mic',{on:false});SMKEY='';smLoad();}
 $('#smStart').onclick=smStart;$('#smStop').onclick=smStop;
 $('#smMic').onchange=e=>{CDEV.mic=e.target.value;try{localStorage.setItem('sc-cam',JSON.stringify(CDEV));}catch(x){}};
@@ -7115,7 +7405,7 @@ const smCfg=(o)=>api('/api/sermon/settings',o);let smT=null;
 [['#sfMR','model_rec'],['#sfV','vocab'],['#sfW','whisper'],['#sfM','model'],['#sfF','ffmpeg'],['#sfL','lang'],['#sfT','threads'],['#sfC','claude']].forEach(([id,k])=>$(id).oninput=()=>{clearTimeout(smT);smT=setTimeout(()=>smCfg({[k]:$(id).value}),500);});
 const PVH={claude:'The key is kept in a file on this computer and is only sent to Claude.',gemini:'Get a free key at aistudio.google.com (sign in, press Get API key). Free keys have daily limits, which is plenty for one sermon. Google may use content sent on the free tier to improve its products.',ollama:'Install Ollama from ollama.com, then in a Command Prompt run:  ollama pull llama3.2:3b . Nothing leaves this computer. It starts after you press Stop, reads the sermon in small sections and can take several minutes. Close other programs first.'};
 function sttShow(){const dg=$('#sfStt').value==='deepgram';$('#dgPane').classList.toggle('hide',!dg);$$('#smSetup .lcl').forEach(e=>e.classList.toggle('hide',dg));}
-$('#sfStt').onchange=e=>{sttShow();smCfg({stt:e.target.value});};$('#sfDK').onchange=e=>{smCfg({dgkey:e.target.value}).then(()=>{e.target.value='';});};$('#sfDM').onchange=e=>smCfg({dgmodel:e.target.value});
+$('#sfStt').onchange=e=>{sttShow();smCfg({stt:e.target.value});};$('#sfDK').onchange=e=>{smCfg({dgkey:e.target.value}).then(()=>{e.target.value='';});};$('#sfDM').onchange=e=>smCfg({dgmodel:e.target.value});$('#sfDS').onchange=e=>smCfg({dgstream:e.target.checked});
 function pvShow(){const v=$('#sfProv').value;$('#pvClaude').classList.toggle('hide',v!=='claude');$('#pvGemini').classList.toggle('hide',v!=='gemini');$('#pvOllama').classList.toggle('hide',v!=='ollama');$('#pvHelp').textContent=PVH[v]+' Without any AI, quotes are flagged with simple checks on this computer only.';}
 $('#sfProv').onchange=e=>{pvShow();smCfg({ai:e.target.value});};$('#sfGK').onchange=e=>{smCfg({gkey:e.target.value}).then(()=>{e.target.value='';});};$('#sfGM').onchange=e=>smCfg({gmodel:e.target.value});$('#sfOM').onchange=e=>smCfg({omodel:e.target.value});$('#sfOU').onchange=e=>smCfg({ourl:e.target.value});
 $('#sfSpeed').onchange=e=>smCfg({speed:e.target.value});$('#sfAI').onchange=e=>smCfg({use_ai:e.target.checked});$('#sfK').onchange=e=>{smCfg({apikey:e.target.value}).then(()=>{e.target.value='';});};
@@ -7781,6 +8071,7 @@ function render(S){
   $$('#queue [data-u]').forEach(b=>b.onclick=e=>{e.stopPropagation();api('/api/queue/edit',{cmd:'up',id:+b.dataset.u});});
   $$('#queue [data-d]').forEach(b=>b.onclick=e=>{e.stopPropagation();api('/api/queue/edit',{cmd:'down',id:+b.dataset.d});});
   $$('#queue [data-r]').forEach(b=>b.onclick=e=>{e.stopPropagation();api('/api/queue/edit',{cmd:'remove',id:+b.dataset.r});});
+  {const b=$('#prevScr'),h=(S.hist||[])[0];if(b){b.disabled=!h;b.title=h?('Bring back '+h.label):'No earlier scripture yet';}}
   $('#recent').innerHTML=S.recent.map(r=>`<span class="chip2" data-q="${esc(r.q)}">${esc(r.label)}</span>`).join('');
   $('#rempty').classList.toggle('hide',S.recent.length>0);
   $$('#recent .chip2').forEach(c=>c.onclick=()=>api('/api/show',{q:c.dataset.q}));
