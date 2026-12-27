@@ -49,7 +49,7 @@ import urllib.parse
 import urllib.request
 from urllib.parse import parse_qs, quote, urlparse
 
-APP_VERSION = "1.5.1"
+APP_VERSION = "1.5.2"
 def _data_root():
     """Where the app keeps its files: %APPDATA% on Windows, Application Support on a Mac, ~/.config on Linux."""
     if os.environ.get("APPDATA"):
@@ -2487,6 +2487,8 @@ def _clean_slide(s):
     out["valign"] = s.get("valign") if s.get("valign") in ("top", "middle", "bottom") else ""
     out["media"] = s.get("media") if s.get("media") and _media_path(s.get("media"))[0] else ""
     out["caps"] = bool(s.get("caps"))
+    pp = s.get("pp")
+    out["pp"] = pp if isinstance(pp, dict) and len(json.dumps(pp)) < 700000 else None     # a slide imported from PowerPoint: drawing instructions
     out["head"] = str(s.get("head") or "")[:300]
     hc = str(s.get("hcolor") or "")
     out["hcolor"] = hc if _HEX.match(hc) else ""
@@ -2544,11 +2546,21 @@ def api_deck_save(req):
     return {"ok": True, "id": clean["id"], "deck": clean}
 
 
-# ---- PowerPoint (.pptx) import for the Slides tab: words and big pictures, one deck slide per PowerPoint slide ----
+# ---- PowerPoint (.pptx) import: reads each slide's real layout so the Output can draw it the way PowerPoint does ----
+import colorsys
+
 _NS = {"a": "http://schemas.openxmlformats.org/drawingml/2006/main", "p": "http://schemas.openxmlformats.org/presentationml/2006/main",
        "r": "http://schemas.openxmlformats.org/officeDocument/2006/relationships"}
 _RID = "{" + _NS["r"] + "}embed"
+_RIDL = "{" + _NS["r"] + "}link"
 _PIC_EXT = (".png", ".jpg", ".jpeg", ".gif", ".webp")
+_PRST = {"black": "000000", "white": "FFFFFF", "red": "FF0000", "green": "008000", "blue": "0000FF", "yellow": "FFFF00", "gray": "808080", "grey": "808080",
+         "orange": "FFA500", "purple": "800080", "cyan": "00FFFF", "magenta": "FF00FF", "darkBlue": "00008B", "darkRed": "8B0000", "lightGray": "D3D3D3"}
+
+
+def _q(tag):
+    pfx, name = tag.split(":")
+    return "{" + _NS[pfx] + "}" + name
 
 
 def _zread(z, name, cap=60 * 1024 * 1024):
@@ -2559,16 +2571,558 @@ def _zread(z, name, cap=60 * 1024 * 1024):
 
 
 def _rels(z, part):
+    """{rId: (type tail, zip path)} for a part."""
     d, f = posixpath.split(part)
     rp = posixpath.join(d, "_rels", f + ".rels")
     out = {}
     if rp in z.namelist():
         for r in ET.fromstring(_zread(z, rp)):
-            tgt = r.get("Target", "")
             if r.get("TargetMode") == "External":
                 continue
-            out[r.get("Id")] = posixpath.normpath(tgt.lstrip("/") if tgt.startswith("/") else posixpath.join(d, tgt))
+            tgt = r.get("Target", "")
+            out[r.get("Id")] = (r.get("Type", "").rsplit("/", 1)[-1], posixpath.normpath(tgt.lstrip("/") if tgt.startswith("/") else posixpath.join(d, tgt)))
     return out
+
+
+def _xml(z, part):
+    try:
+        return ET.fromstring(_zread(z, part)) if part in z.namelist() else None
+    except ET.ParseError:
+        return None
+
+
+def _hex_apply(hexv, ops):
+    r, g, b = (int(hexv[i:i + 2], 16) / 255.0 for i in (0, 2, 4))
+    alpha = 1.0
+    for tag, val in ops:
+        v = val / 100000.0
+        if tag in ("lumMod", "lumOff", "satMod"):
+            h, l, s = colorsys.rgb_to_hls(r, g, b)
+            if tag == "lumMod":
+                l *= v
+            elif tag == "lumOff":
+                l += v
+            else:
+                s *= v
+            r, g, b = colorsys.hls_to_rgb(h, max(0, min(1, l)), max(0, min(1, s)))
+        elif tag == "tint":
+            r, g, b = (c * v + (1 - v) for c in (r, g, b))
+        elif tag == "shade":
+            r, g, b = (c * v for c in (r, g, b))
+        elif tag == "alpha":
+            alpha = v
+        elif tag == "alphaMod":
+            alpha *= v
+    return "#%02x%02x%02x" % tuple(int(round(max(0, min(1, c)) * 255)) for c in (r, g, b)), round(alpha, 3)
+
+
+class _Deck:
+    """Everything needed to turn the slides of one .pptx into drawing instructions."""
+    def __init__(self, z):
+        self.z = z
+        self.names = set(z.namelist())
+        self.pres = _xml(z, "ppt/presentation.xml")
+        if self.pres is None:
+            raise ValueError("That does not look like a PowerPoint (.pptx) file.")
+        sz = self.pres.find("p:sldSz", _NS)
+        self.W = int(sz.get("cx")) if sz is not None else 12192000
+        self.H = int(sz.get("cy")) if sz is not None else 6858000
+        self.deftext = self.pres.find("p:defaultTextStyle", _NS)
+        self.media_cache = {}
+        self.pics = 0
+        self.part_cache = {}
+
+    # -- theme / master / layout ---------------------------------------------------------------------------------
+    def theme_of(self, master):
+        if master in self.part_cache:
+            return self.part_cache[master]
+        th = {"c": {}, "maj": "Calibri", "min": "Calibri", "map": {}}
+        mr = _rels(self.z, master)
+        tp = next((p for t, p in mr.values() if t == "theme"), None)
+        root = _xml(self.z, tp) if tp else None
+        if root is not None:
+            cs = root.find(".//a:clrScheme", _NS)
+            if cs is not None:
+                for ch in cs:
+                    k = ch.tag.rsplit("}", 1)[-1]
+                    for e in ch:
+                        v = e.get("val") if e.tag.endswith("srgbClr") else e.get("lastClr")
+                        if v:
+                            th["c"][k] = v.upper()
+            for key, nm in (("maj", "majorFont"), ("min", "minorFont")):
+                e = root.find(f".//a:fontScheme/a:{nm}/a:latin", _NS)
+                if e is not None and e.get("typeface"):
+                    th[key] = e.get("typeface")
+        mroot = _xml(self.z, master)
+        cm = mroot.find("p:clrMap", _NS) if mroot is not None else None
+        th["map"] = dict(cm.attrib) if cm is not None else {"bg1": "lt1", "tx1": "dk1", "bg2": "lt2", "tx2": "dk2"}
+        self.part_cache[master] = th
+        return th
+
+    # -- colours -------------------------------------------------------------------------------------------------
+    def color(self, el, th, ph=None):
+        """(hex, alpha) for a colour element (srgbClr, schemeClr, ...), or None."""
+        if el is None:
+            return None
+        tag = el.tag.rsplit("}", 1)[-1]
+        v = el.get("val") or ""
+        if tag == "srgbClr":
+            base = v.upper()
+        elif tag == "sysClr":
+            base = (el.get("lastClr") or ("FFFFFF" if v == "window" else "000000")).upper()
+        elif tag == "prstClr":
+            base = _PRST.get(v, "000000")
+        elif tag == "schemeClr":
+            if v == "phClr":
+                if not ph:
+                    return None
+                base = ph[0].lstrip("#").upper()
+            else:
+                key = th["map"].get(v, v)
+                base = th["c"].get(key) or th["c"].get(v) or "000000"
+        else:
+            return None
+        if len(base) != 6:
+            base = "000000"
+        ops = []
+        for ch in el:
+            t = ch.tag.rsplit("}", 1)[-1]
+            if t in ("lumMod", "lumOff", "satMod", "tint", "shade", "alpha", "alphaMod") and ch.get("val"):
+                try:
+                    ops.append((t, float(ch.get("val"))))
+                except ValueError:
+                    pass
+        return _hex_apply(base, ops)
+
+    def fill(self, holder, th, rels, ph=None):
+        """Fill of a spPr / bgPr: {'c','a'} | {'g': [[pos,hex,a]], 'ang'} | {'m', ...} | {'none': 1} | None when not stated."""
+        if holder is None:
+            return None
+        for ch in holder:
+            t = ch.tag.rsplit("}", 1)[-1]
+            if t == "noFill":
+                return {"none": 1}
+            if t == "solidFill":
+                c = self.color(next(iter(ch), None), th, ph)
+                return {"c": c[0], "a": c[1]} if c else None
+            if t == "gradFill":
+                gs = []
+                for g in ch.findall("a:gsLst/a:gs", _NS):
+                    c = self.color(next(iter(g), None), th, ph)
+                    if c:
+                        gs.append([int(g.get("pos", "0")) / 1000.0, c[0], c[1]])
+                lin = ch.find("a:lin", _NS)
+                if gs:
+                    return {"g": gs, "ang": int(lin.get("ang", "0")) / 60000.0 if lin is not None else 90}
+            if t == "blipFill":
+                b = ch.find("a:blip", _NS)
+                m = self.media(rels.get(b.get(_RID))) if b is not None and rels.get(b.get(_RID)) else ""
+                if m:
+                    return {"m": m}
+        return None
+
+    def media(self, rel):
+        if not rel:
+            return ""
+        path = rel[1]
+        if path in self.media_cache:
+            return self.media_cache[path]
+        mid = ""
+        if os.path.splitext(path)[1].lower() in _PIC_EXT and path in self.names:
+            try:
+                mid = api_media_upload(posixpath.basename(path), _zread(self.z, path, 40 * 1024 * 1024))["item"]["id"]
+                self.pics += 1
+            except ValueError:
+                mid = ""
+        self.media_cache[path] = mid
+        return mid
+
+    def line(self, spPr, th, style, ph=None):
+        ln = spPr.find("a:ln", _NS) if spPr is not None else None
+        out = None
+        if style is not None:
+            lr = style.find("a:lnRef", _NS)
+            if lr is not None and lr.get("idx", "0") != "0":
+                c = self.color(next(iter(lr), None), th)
+                if c:
+                    out = {"c": c[0], "a": c[1], "w": 1.0}
+        if ln is not None:
+            if ln.find("a:noFill", _NS) is not None:
+                return None
+            c = self.color(ln.find("a:solidFill/*", _NS), th, ph)
+            gs = ln.find("a:gradFill/a:gsLst/a:gs", _NS)
+            if c is None and gs is not None:
+                c = self.color(next(iter(gs), None), th, ph)
+            if c or out:
+                out = out or {"c": "#000000", "a": 1.0, "w": 1.0}
+                if c:
+                    out.update(c=c[0], a=c[1])
+                if ln.get("w"):
+                    out["w"] = max(0.25, int(ln.get("w")) / 12700.0)
+                d = ln.find("a:prstDash", _NS)
+                if d is not None and d.get("val") not in (None, "solid"):
+                    out["d"] = "dot" if "sysDot" in d.get("val") or d.get("val") == "dot" else "dash"
+        return out
+
+    # -- text styles ---------------------------------------------------------------------------------------------
+    def rpr(self, el, th, ph):
+        """Run/default-run properties from an rPr / defRPr / endParaRPr element."""
+        o = {}
+        if el is None:
+            return o
+        if el.get("sz"):
+            o["sz"] = int(el.get("sz")) / 100.0
+        for a, k in (("b", "b"), ("i", "i")):
+            if el.get(a) is not None:
+                o[k] = el.get(a) in ("1", "true")
+        if el.get("u") is not None:
+            o["u"] = el.get("u") != "none"
+        if el.get("strike") is not None:
+            o["s"] = el.get("strike") != "noStrike"
+        if el.get("cap") is not None:
+            o["cap"] = el.get("cap")
+        if el.get("baseline"):
+            o["bl"] = int(el.get("baseline")) / 1000.0
+        if el.get("spc"):
+            o["sp"] = int(el.get("spc")) / 100.0
+        c = self.color(next(iter(el.find("a:solidFill", _NS)), None), th, ph) if el.find("a:solidFill", _NS) is not None else None
+        if c:
+            o["c"] = c[0]
+            if c[1] < 1:
+                o["ca"] = c[1]
+        lat = el.find("a:latin", _NS)
+        if lat is not None and lat.get("typeface"):
+            f = lat.get("typeface")
+            o["f"] = th["maj"] if f.startswith("+mj") else th["min"] if f.startswith("+mn") else f
+        return o
+
+    def ppr(self, el, th, ph):
+        o = {}
+        if el is None:
+            return o
+        if el.get("algn"):
+            o["al"] = {"l": "l", "r": "r", "ctr": "c", "just": "j", "dist": "j", "justLow": "j"}.get(el.get("algn"), "l")
+        if el.get("marL") is not None:
+            o["mar"] = int(el.get("marL")) / 12700.0
+        if el.get("indent") is not None:
+            o["ind"] = int(el.get("indent")) / 12700.0
+        for tag, key in (("lnSpc", "ls"), ("spcBef", "sb"), ("spcAft", "sa")):
+            e = el.find("a:" + tag, _NS)
+            if e is not None:
+                pc, pt = e.find("a:spcPct", _NS), e.find("a:spcPts", _NS)
+                if pc is not None:
+                    o[key] = ["%", int(pc.get("val")) / 1000.0]
+                elif pt is not None:
+                    o[key] = ["pt", int(pt.get("val")) / 100.0]
+        if el.find("a:buNone", _NS) is not None:
+            o["bu"] = ""
+        bc = el.find("a:buChar", _NS)
+        if bc is not None:
+            o["bu"] = bc.get("char", "\u2022")
+        if el.find("a:buAutoNum", _NS) is not None:
+            o["bu"] = "#"
+        d = self.rpr(el.find("a:defRPr", _NS), th, ph)
+        if d:
+            o["r"] = d
+        return o
+
+    def levels(self, lst, th, ph):
+        """{lvl(1..9): props} of an lstStyle / txStyles child."""
+        out = {}
+        if lst is None:
+            return out
+        for ch in lst:
+            m = re.match(r"lvl(\d)pPr$", ch.tag.rsplit("}", 1)[-1])
+            if m:
+                out[int(m.group(1))] = self.ppr(ch, th, ph)
+        return out
+
+    # -- shapes --------------------------------------------------------------------------------------------------
+    def xfrm(self, el):
+        if el is None:
+            return None
+        off, ext = el.find("a:off", _NS), el.find("a:ext", _NS)
+        if off is None or ext is None:
+            return None
+        return {"x": int(off.get("x")) / 12700.0, "y": int(off.get("y")) / 12700.0, "w": int(ext.get("cx")) / 12700.0, "h": int(ext.get("cy")) / 12700.0,
+                "rot": int(el.get("rot", "0")) / 60000.0, "fh": el.get("flipH") in ("1", "true"), "fv": el.get("flipV") in ("1", "true")}
+
+    def ph_of(self, sp):
+        ph = sp.find("p:nvSpPr/p:nvPr/p:ph", _NS)
+        if ph is None:
+            ph = sp.find("p:nvPicPr/p:nvPr/p:ph", _NS)
+        return ph
+
+    def find_ph(self, root, ph):
+        """The matching placeholder shape in a layout/master tree."""
+        if root is None or ph is None:
+            return None
+        idx, typ = ph.get("idx"), ph.get("type") or "body"
+        best = None
+        for sp in root.findall("p:cSld/p:spTree/p:sp", _NS):
+            p2 = self.ph_of(sp)
+            if p2 is None:
+                continue
+            t2 = p2.get("type") or "body"
+            if idx is not None and p2.get("idx") == idx and (best is None):
+                best = sp
+            elif idx is None and t2 == typ and best is None:
+                best = sp
+        if best is None and typ:
+            for sp in root.findall("p:cSld/p:spTree/p:sp", _NS):
+                p2 = self.ph_of(sp)
+                if p2 is not None and (p2.get("type") or "body") == typ:
+                    return sp
+        return best
+
+    def text(self, sp, th, ctx, kind, ph_el, chain):
+        """Paragraphs of a shape: [{al, mar, ind, ls, sb, sa, bu, runs:[...]}] after applying every style layer."""
+        tb = sp.find("p:txBody", _NS)
+        if tb is None:
+            return None
+        ph = ctx.get("phc")
+        typ = (ph_el.get("type") if ph_el is not None else "") or ("body" if ph_el is not None else "")
+        master_style = ctx["mstyles"].get("title" if typ in ("title", "ctrTitle") else "body" if ph_el is not None else "other")
+        layers = [self.levels(self.deftext, th, ph), master_style or {}] + [self.levels(c.find("p:txBody/a:lstStyle", _NS), th, ph) for c in chain] \
+            + [self.levels(tb.find("a:lstStyle", _NS), th, ph)]
+        bp = {}
+        for c in [x.find("p:txBody/a:bodyPr", _NS) for x in chain] + [tb.find("a:bodyPr", _NS)]:
+            if c is not None:
+                bp.update(c.attrib)
+                for ch in c:
+                    bp["_af"] = ch.tag.rsplit("}", 1)[-1] if ch.tag.rsplit("}", 1)[-1] in ("normAutofit", "spAutoFit", "noAutofit") else bp.get("_af")
+                    if ch.tag.endswith("normAutofit"):
+                        bp["_fs"] = ch.get("fontScale")
+                        bp["_lr"] = ch.get("lnSpcReduction")
+        paras, num = [], {}
+        for p in tb.findall("a:p", _NS):
+            pp = p.find("a:pPr", _NS)
+            lvl = int(pp.get("lvl", "0")) + 1 if pp is not None else 1
+            st, rst = {}, {}
+            for L in layers:
+                d = L.get(lvl, {})
+                st.update({k: v for k, v in d.items() if k != "r"})
+                rst.update(d.get("r", {}))
+            if ph_el is None and ph and kind == "shape":
+                rst["c"] = ph[0]                                          # the shape style's text colour (white on a coloured shape)
+            own = self.ppr(pp, th, ph)
+            st.update({k: v for k, v in own.items() if k != "r"})
+            runs = []
+            for e in p:
+                t = e.tag.rsplit("}", 1)[-1]
+                if t in ("r", "fld"):
+                    tx = e.find("a:t", _NS)
+                    rr = dict(rst)
+                    rr.update(self.rpr(e.find("a:rPr", _NS), th, ph))
+                    runs.append(dict(rr, t=(tx.text or "") if tx is not None else ""))
+                elif t == "br":
+                    rr = dict(rst)
+                    rr.update(self.rpr(e.find("a:rPr", _NS), th, ph))
+                    runs.append(dict(rr, t="\n"))
+            endr = dict(rst)
+            endr.update(self.rpr(p.find("a:endParaRPr", _NS), th, ph))
+            if ph_el is None and ctx.get("phc") and kind == "shape":
+                pass
+            for r in runs:
+                r.setdefault("sz", 18.0)
+            bu = st.get("bu", "")
+            if bu == "#":
+                num[lvl] = num.get(lvl, 0) + 1
+                bu = f"{num[lvl]}."
+            else:
+                num = {k: v for k, v in num.items() if k < lvl}
+            paras.append({"al": st.get("al", "l"), "mar": st.get("mar", 0), "ind": st.get("ind", 0), "ls": st.get("ls"), "sb": st.get("sb"), "sa": st.get("sa"),
+                          "bu": bu, "esz": endr.get("sz", 18.0), "runs": runs})
+        if not any(r["t"].strip() for p in paras for r in p["runs"]):
+            return None
+        ins = [int(bp.get(k, d)) / 12700.0 for k, d in (("lIns", 91440), ("tIns", 45720), ("rIns", 91440), ("bIns", 45720))]
+        out = {"paras": paras, "an": {"ctr": "c", "b": "b"}.get(bp.get("anchor", "t"), "t"), "ins": ins, "wrap": bp.get("wrap") != "none"}
+        if bp.get("_af") == "normAutofit":
+            out["af"] = 1
+            if bp.get("_fs"):
+                out["fs"] = int(bp["_fs"]) / 100000.0
+            if bp.get("_lr"):
+                out["lr"] = int(bp["_lr"]) / 100000.0
+        return out
+
+    def shapes(self, tree, th, ctx, rels, own_chain_for, out, tf=None, top=True):
+        """Appends drawing items for every shape under a spTree / grpSp (document order = stacking order)."""
+        for sp in tree:
+            tag = sp.tag.rsplit("}", 1)[-1]
+            if tag == "grpSp":
+                gx = self.xfrm(sp.find("p:grpSpPr/a:xfrm", _NS))
+                ce = sp.find("p:grpSpPr/a:xfrm/a:chOff", _NS)
+                cx = sp.find("p:grpSpPr/a:xfrm/a:chExt", _NS)
+                sub = None
+                if gx and ce is not None and cx is not None and int(cx.get("cx")) and int(cx.get("cy")):
+                    sx, sy = gx["w"] / (int(cx.get("cx")) / 12700.0), gx["h"] / (int(cx.get("cy")) / 12700.0)
+                    ox, oy = int(ce.get("x")) / 12700.0, int(ce.get("y")) / 12700.0
+                    sub = (lambda t, gx=gx, sx=sx, sy=sy, ox=ox, oy=oy, tf=tf: (lambda b: tf(b) if tf else b)(
+                        {**t, "x": gx["x"] + (t["x"] - ox) * sx, "y": gx["y"] + (t["y"] - oy) * sy, "w": t["w"] * sx, "h": t["h"] * sy}))
+                self.shapes(sp, th, ctx, rels, own_chain_for, out, sub or tf, False)
+                continue
+            if tag not in ("sp", "pic", "cxnSp", "graphicFrame"):
+                continue
+            hidden = sp.find("p:nvSpPr/p:cNvPr", _NS)
+            if hidden is not None and hidden.get("hidden") in ("1", "true"):
+                continue
+            ph_el = self.ph_of(sp) if tag in ("sp", "pic") else None
+            if ph_el is not None and (ctx.get("skipph") or ph_el.get("type") in ("sldNum", "dt", "ftr")):
+                continue
+            chain = own_chain_for(ph_el) if ph_el is not None else []
+            spPr = sp.find("p:spPr", _NS)
+            if tag == "graphicFrame":
+                xf = self.xfrm(sp.find("p:xfrm", _NS))
+            else:
+                xf = self.xfrm(spPr.find("a:xfrm", _NS)) if spPr is not None else None
+            if xf is None:
+                for c in reversed(chain):
+                    xf = self.xfrm(c.find("p:spPr/a:xfrm", _NS))
+                    if xf:
+                        break
+            if xf is None:
+                continue
+            if tf:
+                xf = tf(xf)
+            if tag == "graphicFrame":
+                tbl = sp.find(".//a:tbl", _NS)
+                if tbl is not None:
+                    out.append(self.table(tbl, xf, th, ctx))
+                continue
+            style = sp.find("p:style", _NS)
+            if tag == "pic":
+                b = sp.find("p:blipFill/a:blip", _NS)
+                mid = self.media(rels.get(b.get(_RID))) if b is not None and rels.get(b.get(_RID)) else ""
+                if not mid:
+                    continue
+                it = dict(xf, k="pic", m=mid)
+                sr = sp.find("p:blipFill/a:srcRect", _NS)
+                if sr is not None:
+                    it["cr"] = [int(sr.get(k, "0")) / 100000.0 for k in ("l", "t", "r", "b")]
+                am = b.find("a:alphaModFix", _NS)
+                if am is not None:
+                    it["al"] = int(am.get("amt", "100000")) / 100000.0
+                filt = []
+                lum = b.find("a:lum", _NS)
+                if lum is not None:
+                    br, co = int(lum.get("bright", "0")) / 100000.0, int(lum.get("contrast", "0")) / 100000.0
+                    filt.append(f"brightness({1 + br:.3f}) contrast({1 + co:.3f})")
+                if b.find("a:grayscl", _NS) is not None:
+                    filt.append("grayscale(1)")
+                if b.find("a:biLevel", _NS) is not None:
+                    filt.append("grayscale(1) contrast(5)")
+                if filt:
+                    it["fl"] = " ".join(filt)
+                ln = self.line(spPr, th, None)
+                if ln:
+                    it["ln"] = ln
+                out.append(it)
+                continue
+            phc = None
+            fr = style.find("a:fontRef", _NS) if style is not None else None
+            if fr is not None:
+                c = self.color(next(iter(fr), None), th)
+                phc = c
+            ctx2 = dict(ctx, phc=phc)
+            if tag == "cxnSp" or (spPr is not None and spPr.find("a:prstGeom", _NS) is not None and spPr.find("a:prstGeom", _NS).get("prst") in ("line", "straightConnector1")):
+                ln = self.line(spPr, th, style) or {"c": "#000000", "a": 1.0, "w": 1.0}
+                out.append(dict(xf, k="ln", ln=ln))
+                continue
+            geom = spPr.find("a:prstGeom", _NS) if spPr is not None else None
+            g = geom.get("prst") if geom is not None else "rect"
+            it = dict(xf, k="sh", g=g)
+            if geom is not None and g == "roundRect":
+                av = geom.find("a:avLst/a:gd", _NS)
+                it["adj"] = int(av.get("fmla", "val 16667").split()[-1]) / 100000.0 if av is not None else 0.16667
+            fl = self.fill(spPr, th, rels, ph=phc)
+            if fl is None and style is not None:
+                fr2 = style.find("a:fillRef", _NS)
+                if fr2 is not None and fr2.get("idx", "0") != "0":
+                    c = self.color(next(iter(fr2), None), th)
+                    if c:
+                        fl = {"c": c[0], "a": c[1]}
+            if fl and not fl.get("none"):
+                it["f"] = fl
+            ln = self.line(spPr, th, style, phc)
+            if ln:
+                it["ln"] = ln
+            t = self.text(sp, th, ctx2, "text" if sp.find("p:nvSpPr/p:cNvSpPr", _NS) is not None and sp.find("p:nvSpPr/p:cNvSpPr", _NS).get("txBox") == "1" else "shape", ph_el, chain)
+            if t:
+                it["t"] = t
+            if "f" in it or "ln" in it or "t" in it:
+                out.append(it)
+
+    def table(self, tbl, xf, th, ctx):
+        cols = [int(g.get("w")) / 12700.0 for g in tbl.findall("a:tblGrid/a:gridCol", _NS)]
+        rows = []
+        for tr in tbl.findall("a:tr", _NS):
+            row = {"h": int(tr.get("h", "0")) / 12700.0, "cells": []}
+            for tc in tr.findall("a:tc", _NS):
+                fake = ET.Element("{%s}sp" % _NS["p"])
+                fake.append(tc.find("a:txBody", _NS) if tc.find("a:txBody", _NS) is not None else ET.Element("x"))
+                tbx = fake.find("a:txBody", _NS)
+                if tbx is not None:
+                    tbx.tag = "{%s}txBody" % _NS["p"]
+                t = self.text(fake, th, dict(ctx, phc=None), "shape", None, [])
+                tcPr = tc.find("a:tcPr", _NS)
+                fl = self.fill(tcPr, th, {}) if tcPr is not None else None
+                row["cells"].append({"t": t, "f": fl if fl and "c" in fl else None})
+            rows.append(row)
+        return dict(xf, k="tbl", cols=cols, rows=rows)
+
+    # -- one slide -----------------------------------------------------------------------------------------------
+    def slide(self, part):
+        root = _xml(self.z, part)
+        rels = _rels(self.z, part)
+        lay_p = next((p for t, p in rels.values() if t == "slideLayout"), None)
+        lay = _xml(self.z, lay_p) if lay_p else None
+        lrels = _rels(self.z, lay_p) if lay_p else {}
+        mas_p = next((p for t, p in lrels.values() if t == "slideMaster"), None)
+        mas = _xml(self.z, mas_p) if mas_p else None
+        mrels = _rels(self.z, mas_p) if mas_p else {}
+        th = self.theme_of(mas_p) if mas_p else {"c": {}, "maj": "Calibri", "min": "Calibri", "map": {"bg1": "lt1", "tx1": "dk1", "bg2": "lt2", "tx2": "dk2"}}
+        ms = {}
+        if mas is not None:
+            for nm, key in (("titleStyle", "title"), ("bodyStyle", "body"), ("otherStyle", "other")):
+                ms[key] = self.levels(mas.find("p:txStyles/p:" + nm, _NS), th, None)
+        ctx = {"mstyles": ms, "phc": None}
+        pp = {"w": self.W / 12700.0, "h": self.H / 12700.0, "items": []}
+        # background: slide, then layout, then master
+        for r_, rl in ((root, rels), (lay, lrels), (mas, mrels)):
+            bg = r_.find("p:cSld/p:bg", _NS) if r_ is not None else None
+            if bg is not None:
+                bf = self.fill(bg.find("p:bgPr", _NS), th, rl)
+                if bf is None:
+                    br = bg.find("p:bgRef", _NS)
+                    c = self.color(next(iter(br), None), th) if br is not None else None
+                    bf = {"c": c[0], "a": c[1]} if c else None
+                if bf:
+                    pp["bg"] = bf
+                    break
+        if "bg" not in pp:
+            pp["bg"] = {"c": "#ffffff", "a": 1.0}
+
+        def chain_for(ph_el):
+            ls = self.find_ph(lay, ph_el)
+            ms_ = self.find_ph(mas, ph_el)
+            return [x for x in (ms_, ls) if x is not None]
+        showm = root.get("showMasterSp") != "0"
+        showl = lay is None or lay.get("showMasterSp") != "0"
+        if mas is not None and showm and showl:
+            self.shapes(mas.find("p:cSld/p:spTree", _NS), th, dict(ctx, skipph=True), mrels, lambda p: [], pp["items"])
+        if lay is not None and showm:
+            self.shapes(lay.find("p:cSld/p:spTree", _NS), th, dict(ctx, skipph=True), lrels, lambda p: [], pp["items"])
+        title, body = [], []
+        tree = root.find("p:cSld/p:spTree", _NS)
+        self.shapes(tree, th, ctx, rels, chain_for, pp["items"])
+        for sp in tree.iter("{%s}sp" % _NS["p"]):
+            ph = self.ph_of(sp)
+            paras = [_para_text(p) for p in sp.findall("p:txBody/a:p", _NS)]
+            paras = [t for t in paras if t]
+            if ph is not None and ph.get("type") in ("sldNum", "dt", "ftr"):
+                continue
+            (title if ph is not None and ph.get("type") in ("title", "ctrTitle") else body).extend(paras)
+        return pp, "\n".join(title), "\n".join(body)
 
 
 def _para_text(p):
@@ -2582,184 +3136,37 @@ def _para_text(p):
     return "".join(out).replace("\x0b", "\n").strip()
 
 
-def pptx_slides(data):
-    """Reads a .pptx with the standard library: a list of {'title', 'body', 'pics': [(zip path, share of the slide covered)]}, in show order."""
+def api_deck_pptx(name, data):
     try:
         z = zipfile.ZipFile(io.BytesIO(data))
     except zipfile.BadZipFile:
         raise ValueError("That does not look like a PowerPoint (.pptx) file. If it is an old .ppt, open it in PowerPoint and save it as .pptx first.")
-    if "ppt/presentation.xml" not in z.namelist():
-        raise ValueError("That does not look like a PowerPoint (.pptx) file.")
-    pres = ET.fromstring(_zread(z, "ppt/presentation.xml"))
-    sz = pres.find("p:sldSz", _NS)
-    W, H = (int(sz.get("cx")), int(sz.get("cy"))) if sz is not None else (12192000, 6858000)
+    deck = _Deck(z)
     prel = _rels(z, "ppt/presentation.xml")
-    order = [prel.get(e.get("{" + _NS["r"] + "}id")) for e in pres.iter("{" + _NS["p"] + "}sldId")]
-    order = [x for x in order if x and x in z.namelist()] or sorted((n for n in z.namelist() if re.match(r"ppt/slides/slide\d+\.xml$", n)),
-                                                                   key=lambda n: int(re.findall(r"\d+", n)[-1]))
-    slides = []
+    order = []
+    for e in deck.pres.iter("{" + _NS["p"] + "}sldId"):
+        r = prel.get(e.get("{" + _NS["r"] + "}id"))
+        if r and r[1] in deck.names:
+            order.append(r[1])
+    if not order:
+        order = sorted((n for n in deck.names if re.match(r"ppt/slides/slide\d+\.xml$", n)), key=lambda n: int(re.findall(r"\d+", n)[-1]))
+    if not order:
+        raise ValueError("There are no slides in that file.")
+    slides, skipped = [], 0
     for part in order[:300]:
-        root = ET.fromstring(_zread(z, part))
-        rels = _rels(z, part)
-        title, body, pics = [], [], []
-        tree = root.find("p:cSld/p:spTree", _NS)
-        for sp in (tree.iter() if tree is not None else []):
-            tag = sp.tag.rsplit("}", 1)[-1]
-            if tag == "sp":
-                ph = sp.find("p:nvSpPr/p:nvPr/p:ph", _NS)
-                kind = (ph.get("type") if ph is not None else "") or ""
-                if kind in ("sldNum", "dt", "ftr"):
-                    continue
-                paras = [_para_text(p) for p in sp.findall("p:txBody/a:p", _NS)]
-                paras = [t for t in paras if t]
-                (title if kind in ("title", "ctrTitle") else body).extend(paras)
-            elif tag == "graphicFrame":
-                for tr in sp.iter("{" + _NS["a"] + "}tr"):
-                    cells = [" ".join(_para_text(p) for p in tc.findall("a:txBody/a:p", _NS) if _para_text(p)) for tc in tr.findall("a:tc", _NS)]
-                    row = " | ".join(c for c in cells if c)
-                    if row:
-                        body.append(row)
-            elif tag == "pic":
-                b = sp.find("p:blipFill/a:blip", _NS)
-                ext = sp.find("p:spPr/a:xfrm/a:ext", _NS)
-                share = (int(ext.get("cx")) * int(ext.get("cy")) / float(W * H)) if ext is not None and b is not None else 0.0
-                if b is not None and rels.get(b.get(_RID)):
-                    pics.append((rels[b.get(_RID)], share))
-        bgb = root.find("p:cSld/p:bg//a:blip", _NS)
-        if bgb is not None and rels.get(bgb.get(_RID)):
-            pics.append((rels[bgb.get(_RID)], 1.0))
-        slides.append({"title": "\n".join(title), "body": "\n".join(body), "pics": pics})
-    return slides, z
-
-
-def _natkey(n):
-    return [int(x) if x.isdigit() else x.lower() for x in re.split(r"(\d+)", n)]
-
-
-_PS_EXPORT = r"""
-$ErrorActionPreference = 'Stop'
-$app = $null; $pres = $null
-try {
-  $app = New-Object -ComObject PowerPoint.Application
-  $pres = $app.Presentations.Open($args[0], -1, 0, 0)
-  $pres.Export($args[1], 'PNG', [int]$args[2], [int]$args[3])
-  Write-Output 'EXPORTED'
-} finally {
-  if ($pres) { try { $pres.Close() } catch {} }
-  if ($app) { try { $app.Quit() } catch {} }
-}
-"""
-
-
-def _ppt_export(pptx_path, outdir, w, h):
-    """Asks PowerPoint (Windows) to draw every slide as a picture. Returns the picture file paths in slide order."""
-    fake = os.environ.get("SUNDAY_TEST_EXPORT_DIR")
-    if fake:                                                             # tests only
-        for f in os.listdir(fake):
-            shutil.copy(os.path.join(fake, f), outdir)
-    else:
-        if os.name != "nt":
-            raise ValueError("Turning slides into pictures needs PowerPoint on Windows. In PowerPoint use File, Export, Change File Type, PNG, All slides, "
-                             "then press Import pictures here and choose all the pictures.")
-        ps = os.path.join(outdir, "export.ps1")
-        with open(ps, "w", encoding="utf-8-sig") as f:
-            f.write(_PS_EXPORT)
-        try:
-            r = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", ps, pptx_path, outdir, str(w), str(h)],
-                               capture_output=True, text=True, timeout=600, creationflags=CNW)
-        except subprocess.TimeoutExpired:
-            raise ValueError("PowerPoint took too long. Close any PowerPoint windows that are open and try again.")
-        except OSError:
-            raise ValueError("I could not start PowerShell to talk to PowerPoint.")
-        if "EXPORTED" not in (r.stdout or ""):
-            low = ((r.stderr or "") + (r.stdout or "")).lower()
-            if "class not registered" in low or "80040154" in low or "retrieving the com class" in low:
-                raise ValueError("PowerPoint is not installed on this computer. Export the slides as pictures from PowerPoint on any computer "
-                                 "(File, Export, Change File Type, PNG, All slides) and use Import pictures here.")
-            raise ValueError("PowerPoint could not export the slides: " + ((r.stderr or r.stdout or "").strip().splitlines() or ["unknown problem"])[0][:160])
-    pics = [os.path.join(outdir, f) for f in os.listdir(outdir) if f.lower().endswith((".png", ".jpg", ".jpeg"))]
-    return sorted(pics, key=lambda x: _natkey(os.path.basename(x)))
-
-
-def api_deck_pptx_pictures(name, data):
-    slides, z = pptx_slides(data)
-    pres = ET.fromstring(_zread(z, "ppt/presentation.xml"))
-    sz = pres.find("p:sldSz", _NS)
-    cx, cy = (int(sz.get("cx")), int(sz.get("cy"))) if sz is not None else (12192000, 6858000)
-    w, h = 1920, max(1, round(1920 * cy / cx))
-    tmp = tempfile.mkdtemp(prefix="sc_ppt_")
-    try:
-        src = os.path.join(tmp, "in.pptx")
-        with open(src, "wb") as f:
-            f.write(data)
-        out = os.path.join(tmp, "out")
-        os.makedirs(out)
-        pics = _ppt_export(src, out, w, h)
-        if not pics:
-            raise ValueError("PowerPoint did not make any pictures.")
-        items = []
-        for pth in pics[:300]:
-            with open(pth, "rb") as f:
-                items.append(api_media_upload(os.path.basename(pth), f.read())["item"]["id"])
-    finally:
-        shutil.rmtree(tmp, ignore_errors=True)
-    labels = [((x["title"] or x["body"]).splitlines() or [""])[0][:40] for x in slides] if len(slides) == len(items) else [""] * len(items)
+        root = _xml(z, part)
+        if root is not None and root.get("show") == "0":
+            skipped += 1                                                   # a slide hidden in PowerPoint
+            continue
+        pp, title, body = deck.slide(part)
+        text = (title + "\n" + body).strip()
+        lab = ((title or body).splitlines() or [""])[0][:40]
+        slides.append({"id": uuid.uuid4().hex[:8], "text": text, "label": lab, "pp": pp})
     nm = os.path.splitext(os.path.basename(name))[0][:60] or "PowerPoint"
     with LOCK:
-        r = api_deck_save({"deck": {"id": "", "name": nm, "slides": [{"id": uuid.uuid4().hex[:8], "text": "", "media": m, "label": labels[i] or f"Slide {i + 1}"} for i, m in enumerate(items)]}})
-    r.update(slides=len(items), pictures=len(items), skipped=0)
+        r = api_deck_save({"deck": {"id": "", "name": nm, "slides": slides}})
+    r.update(slides=len(slides), pictures=deck.pics, skipped=skipped)
     return r
-
-
-def api_deck_from_media(req):
-    """A deck of picture slides from pictures already in the media library (used by 'Import pictures')."""
-    ids = [str(x) for x in (req.get("ids") or [])][:300]
-    slides = []
-    for i, mid in enumerate(ids):
-        m, _ = _media_path(mid)
-        if m and m.get("kind") == "image":
-            slides.append({"id": uuid.uuid4().hex[:8], "text": "", "media": mid, "label": str(m.get("name") or f"Slide {i + 1}")[:40]})
-    if not slides:
-        raise ValueError("None of those were pictures.")
-    r = api_deck_save({"deck": {"id": "", "name": str(req.get("name") or "Pictures")[:60], "slides": slides}})
-    r.update(slides=len(slides), pictures=len(slides), skipped=0)
-    return r
-
-
-def api_deck_pptx(name, data):
-    slides, z = pptx_slides(data)
-    if not slides:
-        raise ValueError("There are no slides in that file.")
-    cache, out, pics_used, skipped = {}, [], 0, 0
-    for sl in slides:
-        big = sorted((x for x in sl["pics"] if x[1] >= 0.45 and os.path.splitext(x[0])[1].lower() in _PIC_EXT and x[0] in z.namelist()), key=lambda x: -x[1])
-        mid = ""
-        if big:
-            zn = big[0][0]
-            if zn not in cache:
-                try:
-                    cache[zn] = api_media_upload(posixpath.basename(zn), _zread(z, zn, 30 * 1024 * 1024))["item"]["id"]
-                except ValueError:
-                    cache[zn] = ""
-            mid = cache[zn]
-        text, head = sl["body"], sl["title"]
-        if not text and head:
-            text, head = head, ""
-        if not text and not mid:
-            skipped += 1
-            continue
-        s = {"id": uuid.uuid4().hex[:8], "text": text, "head": head, "label": ((sl["title"] or text).splitlines() or [""])[0][:40]}
-        if mid:
-            pics_used += 1
-            s["bg" if text else "media"] = ("media:" + mid) if text else mid
-        out.append(s)
-    if not out:
-        raise ValueError("I could not find any text or large pictures in that file.")
-    nm = os.path.splitext(os.path.basename(name))[0][:60] or "PowerPoint"
-    r = api_deck_save({"deck": {"id": "", "name": nm, "slides": out}})
-    r.update(slides=len(out), pictures=pics_used, skipped=skipped)
-    return r
-
 
 
 def api_deck_delete(req):
@@ -5526,7 +5933,7 @@ def api_restore_dismiss(req):
 MASTER_POST = {"/api/lookup": api_lookup, "/api/show": api_show, "/api/queue/add": api_queue_add,
                "/api/queue/edit": api_queue_edit, "/api/step": api_step, "/api/display": api_display,
                "/api/scale": api_scale, "/api/settings": api_settings, "/api/goto": api_goto, "/api/pp": api_pp, "/api/search": api_search,
-               "/api/board": api_board, "/api/bgvideo": api_bgvideo, "/api/update": api_update, "/api/layout": api_layout, "/api/lt/save": api_lt_save, "/api/lt/delete": api_lt_delete, "/api/lt/show": api_lt_show, "/api/lt/hide": api_lt_hide, "/api/stagemsg": api_stagemsg, "/api/hl": api_hl, "/api/deck/frommedia": api_deck_from_media, "/api/prevscr": api_prevscr, "/api/lt/style": api_lt_style, "/api/heard/act": api_heard_act, "/api/heard/set": api_heard_set, "/api/heard/try": api_heard_try, "/api/heard/clear": api_heard_clear, "/api/tk/save": api_tk_save, "/api/tk/delete": api_tk_delete, "/api/tk/show": api_tk_show, "/api/tk/hide": api_tk_hide, "/api/tk/style": api_tk_style, "/api/media/convert": api_media_convert, "/api/sermon/get": api_sermon_get, "/api/sermon/settings": api_sermon_settings, "/api/sermon/find": api_sermon_find, "/api/sermon/check": api_sermon_check, "/api/sermon/mic": api_sermon_mic, "/api/sermon/clear": api_sermon_clear, "/api/sermon/dismiss": api_sermon_dismiss, "/api/sermon/send": api_sermon_send, "/api/sermon/note": api_sermon_note, "/api/quote/add": api_quote_add, "/api/quote/list": api_quote_list, "/api/quote/edit": api_quote_edit, "/api/quote/show": api_quote_show, "/api/quote/ppclear": api_quote_ppclear, "/api/cam": api_cam, "/api/cam/report": api_cam_report, "/api/song/list": api_song_list, "/api/song/save": api_song_save, "/api/song/delete": api_song_delete, "/api/song/setlist": api_song_setlist, "/api/deck/list": api_deck_list, "/api/deck/save": api_deck_save, "/api/deck/delete": api_deck_delete, "/api/deck/show": api_deck_show, "/api/media/rename": api_media_rename, "/api/media/order": api_media_order, "/api/media/delete": api_media_delete, "/api/media/show": api_media_show, "/api/media/ctl": api_media_ctl, "/api/theme/save": api_theme_save, "/api/theme/delete": api_theme_delete, "/api/plan/clear": api_plan_clear, "/api/plan/preview": api_plan_preview, "/api/plan/apply": api_plan_apply, "/api/bible/set": api_bible_set, "/api/bible/remove": api_bible_remove, "/api/extract": api_extract, "/api/runsheet": api_runsheet,
+               "/api/board": api_board, "/api/bgvideo": api_bgvideo, "/api/update": api_update, "/api/layout": api_layout, "/api/lt/save": api_lt_save, "/api/lt/delete": api_lt_delete, "/api/lt/show": api_lt_show, "/api/lt/hide": api_lt_hide, "/api/stagemsg": api_stagemsg, "/api/hl": api_hl, "/api/prevscr": api_prevscr, "/api/lt/style": api_lt_style, "/api/heard/act": api_heard_act, "/api/heard/set": api_heard_set, "/api/heard/try": api_heard_try, "/api/heard/clear": api_heard_clear, "/api/tk/save": api_tk_save, "/api/tk/delete": api_tk_delete, "/api/tk/show": api_tk_show, "/api/tk/hide": api_tk_hide, "/api/tk/style": api_tk_style, "/api/media/convert": api_media_convert, "/api/sermon/get": api_sermon_get, "/api/sermon/settings": api_sermon_settings, "/api/sermon/find": api_sermon_find, "/api/sermon/check": api_sermon_check, "/api/sermon/mic": api_sermon_mic, "/api/sermon/clear": api_sermon_clear, "/api/sermon/dismiss": api_sermon_dismiss, "/api/sermon/send": api_sermon_send, "/api/sermon/note": api_sermon_note, "/api/quote/add": api_quote_add, "/api/quote/list": api_quote_list, "/api/quote/edit": api_quote_edit, "/api/quote/show": api_quote_show, "/api/quote/ppclear": api_quote_ppclear, "/api/cam": api_cam, "/api/cam/report": api_cam_report, "/api/song/list": api_song_list, "/api/song/save": api_song_save, "/api/song/delete": api_song_delete, "/api/song/setlist": api_song_setlist, "/api/deck/list": api_deck_list, "/api/deck/save": api_deck_save, "/api/deck/delete": api_deck_delete, "/api/deck/show": api_deck_show, "/api/media/rename": api_media_rename, "/api/media/order": api_media_order, "/api/media/delete": api_media_delete, "/api/media/show": api_media_show, "/api/media/ctl": api_media_ctl, "/api/theme/save": api_theme_save, "/api/theme/delete": api_theme_delete, "/api/plan/clear": api_plan_clear, "/api/plan/preview": api_plan_preview, "/api/plan/apply": api_plan_apply, "/api/bible/set": api_bible_set, "/api/bible/remove": api_bible_remove, "/api/extract": api_extract, "/api/runsheet": api_runsheet,
                "/api/timer": api_timer, "/api/lan": api_lan,
                "/api/preflight": api_preflight, "/api/backup/export": api_backup_export, "/api/backup/import": api_backup_import, "/api/backup/list": api_backup_list,
                "/api/backup/restore": api_backup_restore, "/api/restore/do": api_restore_do, "/api/restore/dismiss": api_restore_dismiss}
@@ -5719,11 +6126,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send(200, api_bible_upload(name, raw, abbr))
             if u.path == "/api/deck/pptx" and role == "master":
                 name = os.path.basename(parse_qs(u.query).get("name", ["slides.pptx"])[0])
-                mode = parse_qs(u.query).get("mode", ["pictures"])[0]
-                if mode == "text":
-                    with LOCK:
-                        return self._send(200, api_deck_pptx(name, raw))
-                return self._send(200, api_deck_pptx_pictures(name, raw))
+                return self._send(200, api_deck_pptx(name, raw))
             if u.path == "/api/plan/upload" and role == "master":
                 name = os.path.basename(parse_qs(u.query).get("name", ["notes"])[0])
                 return self._send(200, api_plan_upload(name, raw))
@@ -6295,6 +6698,51 @@ function timerInfo(S,now){
 }
 function behindText(b){const a=Math.abs(Math.round(b));if(a<20)return 'on time';return (b>0?'behind by ':'ahead by ')+fmtDur(a);}
 setInterval(()=>fetch('/ping?t='+T).catch(()=>{}),15000);
+/* ---- slides imported from PowerPoint: drawn from their layout, the way PowerPoint shows them ---- */
+function ppCol(c,a){if(!c)return 'transparent';if(a==null||a>=1)return c;const n=parseInt(c.slice(1),16);return 'rgba('+(n>>16&255)+','+(n>>8&255)+','+(n&255)+','+a+')';}
+function ppFill(f,mu){if(!f||f.none)return 'transparent';if(f.g){const st=f.g.map(g=>ppCol(g[1],g[2])+' '+g[0]+'%').join(',');return 'linear-gradient('+((f.ang||0)+90)+'deg,'+st+')';}
+  if(f.m)return 'url("'+mu(f.m)+'") 0 0/100% 100% no-repeat';return ppCol(f.c,f.a);}
+function ppRender(host,pp,mu){
+  host.innerHTML='';const W=host.clientWidth,H=host.clientHeight;if(!W||!H||!pp)return;
+  host.style.display='flex';host.style.alignItems='center';host.style.justifyContent='center';
+  const ar=pp.w/pp.h;let sw=W,sh=W/ar;if(sh>H){sh=H;sw=H*ar;}const k=sw/pp.w;
+  const st=document.createElement('div');st.style.cssText='position:relative;flex:none;overflow:hidden;width:'+sw+'px;height:'+sh+'px;background:'+ppFill(pp.bg,mu);host.appendChild(st);
+  const fitQ=[];
+  const place=(el,it)=>{el.style.position='absolute';el.style.left=(it.x*k)+'px';el.style.top=(it.y*k)+'px';el.style.width=(it.w*k)+'px';el.style.height=(it.h*k)+'px';
+    const tr=[];if(it.rot)tr.push('rotate('+it.rot+'deg)');if(it.fh)tr.push('scaleX(-1)');if(it.fv)tr.push('scaleY(-1)');if(tr.length)el.style.transform=tr.join(' ');};
+  const lnCss=(el,ln)=>{if(!ln)return;el.style.boxSizing='border-box';el.style.border=Math.max(0.5,ln.w*k)+'px '+(ln.d==='dash'?'dashed':ln.d==='dot'?'dotted':'solid')+' '+ppCol(ln.c,ln.a);};
+  const paras=(box,t,it,scale)=>{box.innerHTML='';const fs=(scale||1)*(t.fs||1);
+    box.style.cssText+=';display:flex;flex-direction:column;justify-content:'+({c:'center',b:'flex-end',t:'flex-start'}[t.an])+';padding:'+t.ins.map(v=>v*k+'px').join(' ')+';box-sizing:border-box;overflow:visible';
+    t.paras.forEach(p=>{const d=document.createElement('div');const big=Math.max(1,...p.runs.map(r=>r.sz||18),p.esz||18)*fs;
+      let lh=1.2;if(p.ls){lh=p.ls[0]==='%'?(p.ls[1]-((t.lr||0)*100))/100*1.2:null;}
+      d.style.cssText='text-align:'+({l:'left',c:'center',r:'right',j:'justify'}[p.al]||'left')+';white-space:'+(t.wrap?'pre-wrap':'pre')+';overflow-wrap:break-word;'+(lh?'line-height:'+lh+';':'line-height:'+(p.ls[1]*k)+'px;');
+      if(p.sb)d.style.marginTop=(p.sb[0]==='pt'?p.sb[1]*k:p.sb[1]/100*big*k)+'px';if(p.sa)d.style.marginBottom=(p.sa[0]==='pt'?p.sa[1]*k:p.sa[1]/100*big*k)+'px';
+      if(p.mar||p.bu){d.style.paddingLeft=(p.mar||0)*k+'px';if(p.ind)d.style.textIndent=p.ind*k+'px';}
+      let any=false;if(p.bu){const b=document.createElement('span');b.textContent=p.bu+'\u00a0';b.style.fontSize=(p.runs[0]?p.runs[0].sz:18)*fs*k+'px';if(p.runs[0]&&p.runs[0].c)b.style.color=p.runs[0].c;d.appendChild(b);}
+      p.runs.forEach(r=>{if(r.t==='\n'){d.appendChild(document.createElement('br'));return;}any=true;const s=document.createElement(r.bl>0?'sup':'span');s.textContent=r.cap==='all'?r.t.toUpperCase():r.t;
+        const sz=(r.sz||18)*fs*k;s.style.fontSize=(r.bl?sz*0.7:sz)+'px';if(r.b)s.style.fontWeight='700';if(r.i)s.style.fontStyle='italic';
+        const dec=[];if(r.u)dec.push('underline');if(r.s)dec.push('line-through');if(dec.length)s.style.textDecoration=dec.join(' ');if(r.c)s.style.color=ppCol(r.c,r.ca);if(r.f)s.style.fontFamily="'"+r.f+"',Calibri,Arial,sans-serif";if(r.sp)s.style.letterSpacing=r.sp*k+'px';d.appendChild(s);});
+      if(!any&&!p.bu){d.innerHTML='&nbsp;';d.style.fontSize=(p.esz||18)*fs*k+'px';}box.appendChild(d);});};
+  const text=(box,t,it)=>{paras(box,t,it,1);if(t.af){fitQ.push(()=>{let sc=1;for(let n=0;n<14&&box.scrollHeight>box.clientHeight+1&&sc>0.3;n++){sc*=0.93;paras(box,t,it,sc);}});}};
+  const drawLine=it=>{const ln=it.ln||{},x2=it.x+it.w,y2=it.y+it.h;const sv=document.createElementNS('http://www.w3.org/2000/svg','svg');sv.setAttribute('width',sw);sv.setAttribute('height',sh);sv.style.cssText='position:absolute;left:0;top:0;overflow:visible;pointer-events:none';
+    const l=document.createElementNS('http://www.w3.org/2000/svg','line');const ax=it.fh?x2:it.x,bx=it.fh?it.x:x2,ay=it.fv?y2:it.y,by=it.fv?it.y:y2;
+    l.setAttribute('x1',ax*k);l.setAttribute('y1',ay*k);l.setAttribute('x2',bx*k);l.setAttribute('y2',by*k);l.setAttribute('stroke',ppCol(ln.c,1));l.setAttribute('stroke-opacity',ln.a==null?1:ln.a);l.setAttribute('stroke-width',Math.max(0.5,(ln.w||1)*k));
+    if(ln.d)l.setAttribute('stroke-dasharray',ln.d==='dot'?'1 3':'6 4');sv.appendChild(l);st.appendChild(sv);};
+  pp.items.forEach(it=>{
+    if(it.k==='ln'){drawLine(it);return;}
+    if(it.k==='pic'){const b=document.createElement('div');place(b,it);b.style.overflow='hidden';if(it.al!=null)b.style.opacity=it.al;
+      const im=document.createElement('img');im.src=mu(it.m);im.draggable=false;const c=it.cr||[0,0,0,0],fw=1-c[0]-c[2]||1,fh=1-c[1]-c[3]||1;
+      im.style.cssText='position:absolute;display:block;max-width:none;width:'+(100/fw)+'%;height:'+(100/fh)+'%;left:'+(-c[0]/fw*100)+'%;top:'+(-c[1]/fh*100)+'%;'+(it.fl?'filter:'+it.fl+';':'');b.appendChild(im);lnCss(b,it.ln);st.appendChild(b);return;}
+    if(it.k==='tbl'){const b=document.createElement('div');place(b,it);const sum=it.cols.reduce((a,c)=>a+c,0)||1;let y=0;
+      it.rows.forEach(r=>{let x=0;r.cells.forEach((c,ci)=>{const w=(it.cols[ci]||0)*it.w/sum,cell=document.createElement('div');cell.style.cssText='position:absolute;left:'+x*k+'px;top:'+y*k+'px;width:'+w*k+'px;height:'+r.h*k+'px;box-sizing:border-box;border:'+Math.max(.5,k)+'px solid rgba(128,128,128,.5);'+(c.f?'background:'+ppFill(c.f,mu)+';':'');
+        if(c.t)text(cell,c.t,it);b.appendChild(cell);x+=w;});y+=r.h;});st.appendChild(b);return;}
+    const b=document.createElement('div');place(b,it);
+    if(it.f)b.style.background=ppFill(it.f,mu);lnCss(b,it.ln);
+    if(it.g==='ellipse')b.style.borderRadius='50%';else if(it.g==='roundRect')b.style.borderRadius=(it.adj||0.16667)*Math.min(it.w,it.h)*k+'px';
+    else if(it.g==='triangle'){b.style.clipPath='polygon(50% 0,100% 100%,0 100%)';}else if(it.g==='diamond'){b.style.clipPath='polygon(50% 0,100% 50%,50% 100%,0 50%)';}
+    if(it.t)text(b,it.t,it);st.appendChild(b);});
+  fitQ.forEach(f=>f());
+}
 """
 
 PAGE_OUTPUT = r"""<!DOCTYPE html><html><head><meta charset="utf-8"><title>Output</title>
@@ -6408,7 +6856,7 @@ function hlHtml(t,S){const H=S.hl;if(!H||!H.w||!H.w.length||H.key!==hlKey(S.live
 function render(S){
   const L=S.live,s=S.settings;ltSync(S);tkSync(S);if(LTONLY)return;
   const sk=Object.assign({},s,{media:(s.media||[]).map(m=>[m.id,m.kind,m.ext,m.size])});
-  const TKO=tkOf(S),tkcls=TKO.on?(TKO.c.pos==='top'?' tkt':' tkb'):'';const k=JSON.stringify([L,sk,innerWidth,innerHeight,tkcls,TKO.h,S.hl]);if(k===key)return;key=k;camSync(L.cam);
+  const TKO=tkOf(S),tkcls=TKO.on?(TKO.c.pos==='top'?' tkt':' tkb'):'';const k=JSON.stringify([L,sk,innerWidth,innerHeight,tkcls,TKO.h,S.hl]);if(k===key)return;key=k;camSync(L.cam);{const h=$('#pph');if(h)h.style.display='none';}
   LOWERNOW=(L.mode==='scripture'&&s.lay_scr==='lower')||(L.mode==='slide'&&!!L.slide&&!L.slide.media&&String(L.slide.deck||'').startsWith('song:')&&s.lay_sly==='lower');
   document.body.className=(L.mode==='black'?'black':'')+(CLEAR?' clear':'')+(LOWERNOW?' lower':'')+(LOWERNOW&&s.lw_pos==='top'?' lwtop':'')+tkcls;document.body.style.setProperty('--tkh',(TKO.h)+'vmin');document.body.style.setProperty('--lta',(s.lt&&s.lt.accent)||'#6d5dfc');document.body.style.setProperty('--lwe',(s.lw_edge==null?4:s.lw_edge)+'vmin');document.body.style.setProperty('--lwh',(s.lw_h||20)+'vh');document.body.style.setProperty('--lwo',s.lw_op==null?86:s.lw_op);
   TH=themeOf(s);applyTheme(TH,{root:document.body,dim:$('#dim'),box,txt,ref},'vmin',id=>'/media/'+id+'?t='+T);
@@ -6420,6 +6868,8 @@ function render(S){
    else if(L.mode==='blank'&&BV.id&&BV.idle){vm=byId(BV.id)||null;if(vm)dm=(BV.dim!=null?BV.dim:35)/100;}
    bgSet(vm,dm);}
   txt.style.whiteSpace='';
+  if(L.mode==='slide'&&L.slide&&L.slide.pp){hideMedia();txt.innerHTML='';ref.textContent='';let h=$('#pph');if(!h){h=document.createElement('div');h.id='pph';h.style.cssText='position:fixed;inset:0;z-index:3';document.body.appendChild(h);}h.style.display='block';document.body.style.background='#000';$('#dim').style.background='transparent';ppRender(h,L.slide.pp,id=>'/media/'+id+'?t='+T);return;}
+  {const h=$('#pph');if(h)h.style.display='none';}
   const pic=L.mode==='slide'&&L.slide&&L.slide.media;
   if((L.mode==='media'&&L.media)||pic){showMedia(pic?{id:L.slide.media,kind:L.slide.media_kind||'image',fit:'contain',loop:false,muted:true,paused:false,stamp:L.slide.id}:L.media);txt.innerHTML='';ref.textContent='';return;}hideMedia();
   if(L.mode==='slide'&&L.slide){const sl=L.slide,B=document.body;
@@ -7243,7 +7693,7 @@ dialog::backdrop{background:rgba(6,7,9,.66);backdrop-filter:blur(2px)}
  <div class="row" style="justify-content:flex-end"><button class="btn" id="remclose">Close</button></div></dialog>
 
 <div class="view hide" id="v-sld"><div class="cols2 sldw"><div class="col"><section class="panel grow"><div class="ph"><h2>Slides</h2><div class="seg" id="sldMode"><button data-m="p" class="on">&#9654; Present</button><button data-m="e">&#9998; Edit</button></div></div><div class="pb">
- <div class="row"><select id="sldDeck" class="sel" style="min-width:230px"></select><button class="btn sm" id="sldNew">+ New deck</button><button class="btn sm" id="sldPpt" title="PowerPoint draws every slide as a picture, so it looks exactly as it does in PowerPoint (needs PowerPoint on this computer)">Import PowerPoint&hellip;</button><button class="btn sm" id="sldPics" title="Make a deck from pictures you exported from PowerPoint (File, Export, PNG, All slides)">Import pictures&hellip;</button><button class="btn sm" id="sldPptTxt" title="Only the words, as editable text slides">Words only&hellip;</button><input type="file" id="sldPptFile" accept=".pptx" class="hide"><input type="file" id="sldPicFiles" accept="image/png,image/jpeg" multiple class="hide"><button class="btn sm" id="sldRen">Rename</button><button class="btn sm" id="sldDup">Duplicate</button><button class="btn sm" id="sldDel">Delete deck</button><span id="sldMsg" class="kbd"></span></div>
+ <div class="row"><select id="sldDeck" class="sel" style="min-width:230px"></select><button class="btn sm" id="sldNew">+ New deck</button><button class="btn sm" id="sldPpt" title="Make a deck from a PowerPoint (.pptx) file. Each slide shows the way it looks in PowerPoint.">Import PowerPoint&hellip;</button><input type="file" id="sldPptFile" accept=".pptx" class="hide"><button class="btn sm" id="sldRen">Rename</button><button class="btn sm" id="sldDup">Duplicate</button><button class="btn sm" id="sldDel">Delete deck</button><span id="sldMsg" class="kbd"></span></div>
  <div class="kbd" id="sldHelp" style="margin:8px 0">Click a slide to put it on the screen. Then use <kbd>&rarr;</kbd> and <kbd>&larr;</kbd> to move through the deck.</div>
  <div class="row hide" id="sldTools"><button class="btn sm" id="sldAdd">+ Slide</button><button class="btn sm" id="sldAddPic">+ Picture slide</button><button class="btn sm" id="sldPaste">Paste text&hellip;</button></div>
  <div class="hide" id="sldPasteBox" style="margin:8px 0"><textarea id="sldPasteTxt" rows="6" placeholder="Paste your text here. A blank line starts a new slide."></textarea><div class="row" style="margin-top:6px"><button class="btn pri sm" id="sldPasteGo">Make slides</button><button class="btn sm" id="sldPasteX">Cancel</button></div></div>
@@ -7914,11 +8364,11 @@ function sldFlag(sl){const l=ST&&ST.live;return l&&l.mode==='slide'&&l.slide&&l.
 function sldThumb(sl,i,sel,fl){fl=fl||sldFlag;const t=themeOf(ST.settings),mu=id=>'/media/'+id+'?t='+T;let bg=themeBgCss(t,mu),col=t.color;
   let vtag='';if(sl.bg){if(sl.bg[0]==='#')bg=sl.bg;else if((medList().find(x=>x.id===sl.bg.slice(6))||{}).kind==='video'){bg='linear-gradient(135deg,#262a44,#0b0d18)';vtag='<span style="position:absolute;right:4px;top:3px;font-size:9px;opacity:.75;color:#fff">\u25b6 video</span>';}else bg='url("'+mu(sl.bg.slice(6))+'") center/cover no-repeat, #000';}if(sl.color)col=sl.color;
   const al=sl.align||t.align,va={top:'flex-start',middle:'center',bottom:'flex-end'}[sl.valign||'middle'];
-  const inner=sl.media?`<img src="${mu(sl.media)}" style="width:100%;height:100%;object-fit:contain;display:block">`:`<div class="sx" style="color:${col};font-family:'${sl.font||t.font}',system-ui;font-weight:${t.weight};font-size:${(5.4*(sl.size||100)/100).toFixed(2)}cqw;text-align:${al};justify-content:${va};text-transform:${sl.caps?'uppercase':'none'}">${sl.head?`<div style="font-size:${(sl.hsize||130)/100}em;font-weight:700;margin-bottom:.25em;${sl.hfont?"font-family:'"+sl.hfont+"',system-ui;":''}${sl.hcolor?'color:'+sl.hcolor+';':''}">${esc(sl.head)}</div>`:''}${sl.text||!sl.head?`<div>${esc(sl.text)}</div>`:''}</div>`;
+  const inner=sl.pp?`<div class="ppth" data-i="${i}" style="position:absolute;inset:0"></div>`:sl.media?`<img src="${mu(sl.media)}" style="width:100%;height:100%;object-fit:contain;display:block">`:`<div class="sx" style="color:${col};font-family:'${sl.font||t.font}',system-ui;font-weight:${t.weight};font-size:${(5.4*(sl.size||100)/100).toFixed(2)}cqw;text-align:${al};justify-content:${va};text-transform:${sl.caps?'uppercase':'none'}">${sl.head?`<div style="font-size:${(sl.hsize||130)/100}em;font-weight:700;margin-bottom:.25em;${sl.hfont?"font-family:'"+sl.hfont+"',system-ui;":''}${sl.hcolor?'color:'+sl.hcolor+';':''}">${esc(sl.head)}</div>`:''}${sl.text||!sl.head?`<div>${esc(sl.text)}</div>`:''}</div>`;
   const first=(sl.head||sl.text||'').split('\n')[0]||(sl.media?'Picture':'(empty)');
   return `<div class="sld ${fl(sl)?'on':''} ${sel?'sel':''}" data-i="${i}"><div class="sth" style="background:${bg}">${inner}${vtag}</div><span class="snum">${sl.label?esc(sl.label):i+1}</span>${fl(sl)?'<span class="live">LIVE</span>':''}<div class="slab">${esc(first)}</div></div>`;}
 function sldRender(force){
-  const d=curDeck(),l=ST&&ST.live,k=JSON.stringify([d,SMODE,SI,l&&l.mode==='slide'&&l.slide?[l.slide.deck,l.slide.id]:0,ST&&ST.settings.theme,ST&&ST.settings.themes,ST&&ST.settings.media]);if(!force&&k===SKEY)return;if(!force&&document.activeElement&&document.activeElement.closest&&document.activeElement.closest('#sldForm'))return;SKEY=k;
+  const d=curDeck(),l=ST&&ST.live,k=JSON.stringify([d,SMODE,SI,l&&l.mode==='slide'&&l.slide?[l.slide.deck,l.slide.id]:0,ST&&ST.settings.theme,ST&&ST.settings.themes,ST&&ST.settings.media],(kk,v)=>kk==='pp'?1:v);if(!force&&k===SKEY)return;if(!force&&document.activeElement&&document.activeElement.closest&&document.activeElement.closest('#sldForm'))return;SKEY=k;
   $('#v-sld').classList.toggle('edit',SMODE==='e');$$('#sldMode button').forEach(b=>b.classList.toggle('on',b.dataset.m===SMODE));
   $('#sldTools').classList.toggle('hide',SMODE!=='e'||!d);$('#sldForm').classList.toggle('hide',SMODE!=='e'||!d);
   $('#sldHelp').innerHTML=SMODE==='e'?'Pick a slide on the left to edit it. Drag slides to rearrange them. Changes save by themselves and show on the screen at once if that slide is live.':'Click a slide to put it on the screen. Then use <kbd>→</kbd> and <kbd>←</kbd> to move through the deck.';
@@ -7927,6 +8377,7 @@ function sldRender(force){
   if(!d){$('#sldGrid').innerHTML='<div class="empty" style="padding:14px;grid-column:1/-1">No deck yet. Press <b>+ New deck</b> to start, then switch to <b>Edit</b> to add slides.</div>';return;}
   if(SI>=d.slides.length)SI=Math.max(0,d.slides.length-1);
   $('#sldGrid').innerHTML=d.slides.length?d.slides.map((sl,i)=>sldThumb(sl,i,SMODE==='e'&&i===SI)).join(''):'<div class="empty" style="padding:14px;grid-column:1/-1">This deck is empty. Switch to <b>Edit</b> and press <b>+ Slide</b> or <b>Paste text…</b>.</div>';
+  $$('#sldGrid .ppth').forEach(el=>{const sl=d.slides[+el.dataset.i];ppRender(el,sl.pp,id=>'/media/'+id+'?t='+T);});
   $$('#sldGrid .sld').forEach(c=>{const i=+c.dataset.i;
     c.onclick=()=>{if(SMODE==='p'){api('/api/deck/show',{deck:d.id,idx:i}).then(r=>{if(!r.ok)$('#sldMsg').textContent=r.error;});}else{SI=i;sldRender(true);}};
     c.ondblclick=()=>{if(SMODE==='e')api('/api/deck/show',{deck:d.id,idx:i});};
@@ -7939,6 +8390,7 @@ function sldRender(force){
 }
 function sldSave(){clearTimeout(SSAVE);SSAVE=setTimeout(async()=>{const d=curDeck();if(!d)return;const r=await api('/api/deck/save',{deck:d});if(!r.ok)$('#sldMsg').textContent=r.error;else $('#sldMsg').textContent='Saved.';},400);}
 function sldForm(){const d=curDeck(),sl=d&&d.slides[SI],box=$('#sldForm');if(!sl){box.innerHTML='<div class="empty">Add a slide to start editing.</div>';return;}
+  if(sl.pp){box.innerHTML='<div class="empty" style="padding:14px"><b>'+esc(sl.label||'Slide')+'</b><br>This slide came from PowerPoint and shows exactly as it does there. To change it, edit it in PowerPoint and import the file again.</div>';return;}
   sl.size=sl.size||100;sl.text=sl.text||'';
   const imgs=((ST.settings.media)||[]).filter(m=>m.kind==='image'||m.kind==='video'),opt=(sel)=>'<option value="">(none)</option>'+imgs.map(m=>`<option value="${m.id}" ${m.id===sel?'selected':''}>${esc(m.name)}${m.kind==='video'?' (video)':''}</option>`).join('');
   const bgType=!sl.bg?'':(sl.bg[0]==='#'?'c':'m');
@@ -7975,20 +8427,12 @@ function refreshThumb(){const d=curDeck(),sl=d&&d.slides[SI],c=$(`#sldGrid .sld[
 $$('#sldMode button').forEach(b=>b.onclick=()=>{SMODE=b.dataset.m;sldRender(true);});
 $('#sldDeck').onchange=e=>{CD=e.target.value;try{localStorage.setItem('sc-deck',CD);}catch(x){}SI=0;sldRender(true);};
 async function sldSaveNow(d){const r=await api('/api/deck/save',{deck:d});if(r.ok){const i=DK.findIndex(x=>x.id===r.id);if(i>=0)DK[i]=r.deck;else DK.push(r.deck);CD=r.id;try{localStorage.setItem('sc-deck',CD);}catch(x){}}else $('#sldMsg').textContent=r.error;return r;}
-var PPTMODE='pictures';
 function sldGotDeck(r){const m=$('#sldMsg');const i=DK.findIndex(x=>x.id===r.id);if(i>=0)DK[i]=r.deck;else DK.push(r.deck);CD=r.id;try{localStorage.setItem('sc-deck',CD);}catch(x){}SI=0;sldRender(true);
-  m.textContent='Imported '+r.slides+' slide'+(r.slides===1?'':'s')+(PPTMODE==='text'&&r.pictures?' with '+r.pictures+' picture'+(r.pictures===1?'':'s'):'')+(r.skipped?'; '+r.skipped+' empty slide'+(r.skipped===1?' was':'s were')+' left out':'')+'.';}
-$('#sldPpt').onclick=()=>{PPTMODE='pictures';$('#sldPptFile').click();};
-$('#sldPptTxt').onclick=()=>{PPTMODE='text';$('#sldPptFile').click();};
-$('#sldPptFile').onchange=async e=>{const f=e.target.files[0];e.target.value='';if(!f)return;const m=$('#sldMsg');
-  m.textContent=PPTMODE==='text'?'Reading '+f.name+'\u2026':'PowerPoint is drawing the slides, this can take a minute\u2026';
-  const r=await fetch('/api/deck/pptx?mode='+PPTMODE+'&name='+encodeURIComponent(f.name)+'&t='+T,{method:'POST',headers:{'X-Token':T},body:f}).then(r=>r.json()).catch(()=>({ok:false,error:'Upload failed.'}));
+  m.textContent='Imported '+r.slides+' slide'+(r.slides===1?'':'s')+(r.skipped?'; '+r.skipped+' hidden slide'+(r.skipped===1?' was':'s were')+' left out':'')+'.';}
+$('#sldPpt').onclick=()=>$('#sldPptFile').click();
+$('#sldPptFile').onchange=async e=>{const f=e.target.files[0];e.target.value='';if(!f)return;const m=$('#sldMsg');m.textContent='Reading '+f.name+'\u2026';
+  const r=await fetch('/api/deck/pptx?name='+encodeURIComponent(f.name)+'&t='+T,{method:'POST',headers:{'X-Token':T},body:f}).then(r=>r.json()).catch(()=>({ok:false,error:'Upload failed.'}));
   if(!r.ok){m.textContent=r.error;return;}sldGotDeck(r);};
-$('#sldPics').onclick=()=>$('#sldPicFiles').click();
-$('#sldPicFiles').onchange=async e=>{const fs=[...e.target.files].sort((a,b)=>a.name.localeCompare(b.name,undefined,{numeric:true}));e.target.value='';if(!fs.length)return;
-  const n=prompt('Name for the new deck',(fs[0].name.replace(/[-_ ]*\d*\.[A-Za-z]+$/,'')||'Slides'));if(!n)return;
-  const it=await medUpload(fs);if(!it.length)return;
-  const r=await api('/api/deck/frommedia',{name:n,ids:it.map(x=>x.id)});if(!r.ok){$('#sldMsg').textContent=r.error;return;}PPTMODE='pictures';sldGotDeck(r);};
 $('#sldNew').onclick=async()=>{const n=prompt('Name for the new deck','New deck');if(!n)return;await sldSaveNow({id:'',name:n,slides:[{id:rid(),text:''}]});SI=0;SMODE='e';sldRender(true);};
 $('#sldRen').onclick=async()=>{const d=curDeck(),n=d&&prompt('New name',d.name);if(n){d.name=n;await sldSaveNow(d);sldRender(true);}};
 $('#sldDup').onclick=async()=>{const d=curDeck();if(!d)return;await sldSaveNow({id:'',name:d.name+' copy',slides:d.slides.map(x=>Object.assign({},x,{id:rid()}))});SI=0;sldRender(true);};
