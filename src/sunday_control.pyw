@@ -49,7 +49,7 @@ import urllib.parse
 import urllib.request
 from urllib.parse import parse_qs, quote, urlparse
 
-APP_VERSION = "1.5.3"
+APP_VERSION = "1.5.4"
 def _data_root():
     """Where the app keeps its files: %APPDATA% on Windows, Application Support on a Mac, ~/.config on Linux."""
     if os.environ.get("APPDATA"):
@@ -863,13 +863,21 @@ def api_lt_show(req):
 
 
 def api_hl(req):
-    """Highlight words in the scripture on the Output screen (words are matched without case or punctuation)."""
-    ws = [re.sub(r"^\W+|\W+$", "", str(w).lower())[:40] for w in (req.get("words") or [])[:60]]
+    """Highlight chosen words (by position, each with its own colour) in the scripture on the Output screen."""
+    out, seen = [], set()
+    for it in (req.get("hl") or [])[:120]:
+        try:
+            pos, col = str(it[0]), str(it[1]).lower()
+        except (TypeError, IndexError):
+            continue
+        if re.fullmatch(r"\d{1,3}\.\d{1,4}", pos) and re.fullmatch(r"#[0-9a-f]{6}", col) and pos not in seen:
+            seen.add(pos)
+            out.append([pos, col])
     with LOCK:
         if LIVE.get("mode") != "scripture":
             HL.update(key="", w=[])
         else:
-            HL.update(key=f"{LIVE.get('label')}|{LIVE.get('ver')}|{LIVE.get('page', 0)}", w=[w for w in dict.fromkeys(ws) if w])
+            HL.update(key=f"{LIVE.get('label')}|{LIVE.get('ver')}|{LIVE.get('page', 0)}", w=out)
         bump()
     return {"ok": True}
 
@@ -6829,7 +6837,7 @@ body.black{background:#000!important}
 #box{flex:1;min-height:0;display:flex;align-items:center;justify-content:center;padding:5vmin 6vmin 1vmin}
 #txt{width:100%;line-height:1.25;font-weight:500}
 #txt sup{font-size:.55em;opacity:.7;margin-right:.15em;vertical-align:.45em}
-.hl{color:var(--hlc,#ffd54a);font-weight:700;text-decoration:underline;text-decoration-thickness:.07em;text-underline-offset:.13em}.vb{margin:0 0 .55em}.vt{font-size:.42em;letter-spacing:.12em;opacity:.65;font-weight:700;margin-bottom:.1em}
+.hl{border-radius:0;padding:0;-webkit-box-decoration-break:clone;box-decoration-break:clone}.vb{margin:0 0 .55em}.vt{font-size:.42em;letter-spacing:.12em;opacity:.65;font-weight:700;margin-bottom:.1em}
 #ref{padding:1vmin 6vmin 4vmin;text-align:right;font-size:max(3.6vmin,18px);font-weight:700;opacity:.85}
 body.vbg #txt,body.vbg #ref{text-shadow:0 .25vmin 1.6vmin rgba(0,0,0,.8),0 0 .6vmin rgba(0,0,0,.6)}
 #bgv{position:fixed;inset:0;width:100%;height:100%;object-fit:cover;z-index:0;display:none;background:#000;pointer-events:none}
@@ -6926,8 +6934,16 @@ function bgSet(m,dim){const v=$('#bgv');if(!v)return;
   document.body.classList.add('vbg');v.style.display='block';v.muted=true;v.play().catch(()=>{});$('#dim').style.background='rgba(0,0,0,'+dim+')';}
 function hlNorm(w){return w.toLowerCase().replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu,'');}
 function hlKey(L){return L.label+'|'+L.ver+'|'+(L.page||0);}
-function hlHtml(t,S){const H=S.hl;if(!H||!H.w||!H.w.length||H.key!==hlKey(S.live))return esc(t);const set=new Set(H.w);
-  return t.split(/([\p{L}\p{N}'\u2019-]+)/u).map((x,i)=>i%2&&set.has(hlNorm(x))?'<span class="hl">'+esc(x)+'</span>':esc(x)).join('');}
+function hlTxt(c){const n=parseInt(c.slice(1),16),r=n>>16&255,g=n>>8&255,b=n&255;return (0.299*r+0.587*g+0.114*b)>150?'#111':'#fff';}
+function hlHtml(t,S,vi){const H=S.hl;if(!H||!H.w||!H.w.length||H.key!==hlKey(S.live))return esc(t);const m=new Map(H.w);let wi=0,out='',run=null,pend='';
+  const fl=()=>{if(run){out+='<span class="hl" style="background:'+run.c+';color:'+hlTxt(run.c)+'">'+run.h+'</span>';run=null;}out+=pend;pend='';};
+  t.split(/([\p{L}\p{N}'\u2019-]+)/u).forEach((x,i)=>{
+    if(!(i%2)){if(run)pend+=esc(x);else out+=esc(x);return;}
+    const c=m.get(vi+'.'+(wi++));
+    if(c&&run&&run.c===c){run.h+=pend+esc(x);pend='';}                         /* next to a word of the same colour: one solid band, like a text selection */
+    else if(c){fl();run={c:c,h:esc(x)};}
+    else{fl();out+=esc(x);}});
+  fl();return out;}
 function render(S){
   const L=S.live,s=S.settings;ltSync(S);tkSync(S);if(LTONLY)return;
   const sk=Object.assign({},s,{media:(s.media||[]).map(m=>[m.id,m.kind,m.ext,m.size])});
@@ -6956,7 +6972,7 @@ function render(S){
     if(sl.text||!sl.head){const b=document.createElement('div');b.textContent=sl.text;txt.appendChild(b);}
     ref.textContent='';fit();return;}
   if(L.mode!=='scripture'){txt.innerHTML='';ref.textContent='';return;}
-  const fmt=a=>a.map(v=>(s.vnums&&a.length>1?'<sup>'+v.n+'</sup>':'')+hlHtml(v.t,S)).join(' ');const cmp=L.text2&&L.text2.length;
+  const fmt=a=>a.map((v,vi)=>(s.vnums&&a.length>1?'<sup>'+v.n+'</sup>':'')+hlHtml(v.t,S,vi)).join(' ');const cmp=L.text2&&L.text2.length;
   txt.innerHTML=cmp?('<div class="vb"><div class="vt">'+esc(L.ver)+'</div>'+fmt(L.text)+'</div><div class="vb"><div class="vt">'+esc(L.ver2)+'</div>'+fmt(L.text2)+'</div>'):fmt(L.text);
   ref.textContent=L.label+(cmp?'  \u00b7 '+L.ver+' / '+L.ver2:((S.bible.versions||[]).length>1&&s.show_version!==false&&L.ver?'  \u00b7 '+L.ver:''));
   fit();
@@ -7404,7 +7420,7 @@ button{font:inherit;color:inherit;cursor:pointer}
 .qi.on .n{background:var(--live);color:#fff}.qi .lab{flex:1;min-width:0}.qi .lab small{color:var(--mut);margin-left:6px}
 .qi .tools{display:none;gap:4px}.qi:hover .tools{display:flex}
 .empty{color:var(--mut);padding:8px 2px;font-size:13px}
-.hlw{cursor:pointer;padding:1px 3px;border-radius:5px}.hlw:hover{background:rgba(255,255,255,.14)}.hlw.on{background:#ffd54a;color:#1a1204;font-weight:700}.chips2{display:flex;gap:6px;flex-wrap:wrap}.chip2{padding:5px 11px;border-radius:999px;background:var(--panel2);border:1px solid var(--line);font-size:13px;cursor:pointer}.chip2:hover{border-color:var(--acc2)}
+.hlw{cursor:pointer;padding:1px 0;border-radius:0}.hlw:hover{outline:1px solid rgba(255,255,255,.35)}.hlsw{width:26px;height:26px;border-radius:50%;border:2px solid transparent;cursor:pointer;padding:0}.hlsw.sel{border-color:#fff;box-shadow:0 0 0 2px #7c6cf0}.chips2{display:flex;gap:6px;flex-wrap:wrap}.chip2{padding:5px 11px;border-radius:999px;background:var(--panel2);border:1px solid var(--line);font-size:13px;cursor:pointer}.chip2:hover{border-color:var(--acc2)}
 .screen{position:relative;width:100%;padding-top:56.25%;background:#000;border-radius:12px;overflow:hidden;border:1px solid var(--line)}
 .screen iframe{position:absolute;inset:0;width:100%;height:100%;border:0;pointer-events:none}
 .badge{position:absolute;left:10px;top:10px;z-index:2;display:flex;align-items:center;gap:7px;padding:3px 10px;border-radius:999px;background:rgba(0,0,0,.62);color:#fff;font-size:11.5px;font-weight:700;letter-spacing:.8px}
@@ -7888,8 +7904,9 @@ dialog::backdrop{background:rgba(6,7,9,.66);backdrop-filter:blur(2px)}
    <div class="row"><button class="btn" id="clear">Clear</button><button class="btn" id="black">Black</button><button class="btn" id="resume">Show again</button><button class="btn" id="follow" title="When the minister reads the next verse, move to it. Needs Listen to be on in the Sermon tab.">Follow reading: off</button><button class="btn" id="prevScr" title="Bring back the scripture that was on screen before this one">&#8630; Previous scripture</button>
     <span style="flex:1"></span><button class="btn sm" id="iprev" title="Previous queue item">&#8593; Item</button><button class="btn sm" id="inext" title="Next queue item">&#8595; Item</button>
     <button class="btn sm" id="smaller">A&minus;</button><button class="btn sm" id="bigger">A+</button></div>
-   <details class="keys" id="hlD"><summary>Highlight words on the screen</summary><div class="kbd" style="margin:6px 0">Tap the words the minister is stressing. They light up on the Output. Tap again to remove.</div>
-    <div id="hlWords" style="line-height:2;font-size:15px"></div><div class="row" style="margin-top:6px"><button class="btn sm" id="hlClr">Clear highlights</button></div></details>
+   <details class="keys" id="hlD"><summary>Highlight words on the screen</summary><div class="kbd" style="margin:6px 0">Pick a colour, then tap the words you want highlighted. Only the words you tap are highlighted. Tap a highlighted word again to remove it (tap with another colour to change its colour).</div>
+    <div class="row" id="hlSw" style="gap:8px;margin:4px 0 8px;align-items:center"></div>
+    <div id="hlWords" style="line-height:2.1;font-size:15px"></div><div class="row" style="margin-top:6px"><button class="btn sm" id="hlClr">Clear highlights</button></div></details>
    <details class="keys"><summary>Keyboard shortcuts</summary><div class="kbd"><kbd>&rarr;</kbd> / <kbd>Space</kbd> / <kbd>PgDn</kbd> next verse &nbsp; <kbd>&larr;</kbd> / <kbd>PgUp</kbd> back &nbsp; <kbd>&darr;</kbd> <kbd>&uarr;</kbd> next / previous queue item &nbsp; <kbd>C</kbd> clear &nbsp; <kbd>B</kbd> black &nbsp; <kbd>/</kbd> search</div></details></div></section></aside></div>
 
 <dialog id="pland" style="max-width:920px"><div class="row" style="justify-content:space-between"><h2 style="margin:0">Set up this service</h2><button class="btn sm" id="planClose">Close</button></div>
@@ -7957,9 +7974,14 @@ $('#q').onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();doShow(e.ctrlKey||e
 /* ---------- screen controls ---------- */
 const step=w=>api('/api/step',{what:w}).then(r=>{if(!r.ok)say(r.error);});
 $('#next').onclick=()=>step('next');$('#prev').onclick=()=>step('prev');$('#inext').onclick=()=>step('item+');$('#iprev').onclick=()=>step('item-');
-var HLSIG='';function hlNorm(w){return w.toLowerCase().replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu,'');}
-$('#hlWords').onclick=e=>{const sp=e.target.closest('.hlw');if(!sp||!sp.dataset.w)return;const a=new Set($('#hlWords')._act||[]);const w=sp.dataset.w;if(a.has(w))a.delete(w);else a.add(w);api('/api/hl',{words:[...a]});};
-$('#hlClr').onclick=()=>api('/api/hl',{words:[]});
+var HLSIG='',HLCOLS=['#ffd54a','#7be07b','#ff8fc8','#6fd3ff','#ff9a3c','#c9a7ff'],HLC=(function(){try{return localStorage.getItem('sc-hlc')||HLCOLS[0];}catch(e){return HLCOLS[0];}})();
+function hlSwatches(){const bx=$('#hlSw');if(!bx)return;bx.innerHTML=HLCOLS.map(c=>'<button type="button" class="hlsw'+(c===HLC?' sel':'')+'" data-c="'+c+'" style="background:'+c+'" title="'+c+'"></button>').join('')+'<label class="kbd" style="display:flex;align-items:center;gap:6px;margin-left:6px">Other<input type="color" id="hlCustom" value="'+HLC+'" style="width:34px;height:26px;padding:0;border:0;background:none"></label>';}
+function hlSet(c){HLC=c;try{localStorage.setItem('sc-hlc',c);}catch(e){}hlSwatches();}
+document.addEventListener('click',e=>{const b=e.target.closest&&e.target.closest('.hlsw');if(b)hlSet(b.dataset.c);});
+document.addEventListener('input',e=>{if(e.target&&e.target.id==='hlCustom'){HLC=e.target.value;try{localStorage.setItem('sc-hlc',HLC);}catch(x){}document.querySelectorAll('.hlsw').forEach(z=>z.classList.remove('sel'));}});
+function hlTxt(c){const n=parseInt(c.slice(1),16),r=n>>16&255,g=n>>8&255,b=n&255;return (0.299*r+0.587*g+0.114*b)>150?'#111':'#fff';}
+$('#hlWords').onclick=e=>{const sp=e.target.closest('.hlw');if(!sp||!sp.dataset.p)return;const m=new Map($('#hlWords')._act||[]);const p=sp.dataset.p;if(m.get(p)===HLC)m.delete(p);else m.set(p,HLC);api('/api/hl',{hl:[...m]});};
+$('#hlClr').onclick=()=>api('/api/hl',{hl:[]});hlSwatches();
 $('#prevScr').onclick=()=>api('/api/prevscr',{}).then(r=>{if(r&&!r.ok&&typeof toast==='function')toast(r.error);});$('#clear').onclick=()=>api('/api/display',{mode:'blank'});$('#black').onclick=()=>api('/api/display',{mode:'black'});$('#resume').onclick=()=>api('/api/display',{mode:'resume'});
 $('#bigger').onclick=()=>api('/api/scale',{delta:.1});$('#smaller').onclick=()=>api('/api/scale',{delta:-.1});
 $('#vOne').onclick=()=>api('/api/settings',{view:'verse'});$('#vMany').onclick=()=>api('/api/settings',{view:'group'});
@@ -8952,8 +8974,9 @@ function render(S){
   $$('#queue [data-r]').forEach(b=>b.onclick=e=>{e.stopPropagation();api('/api/queue/edit',{cmd:'remove',id:+b.dataset.r});});
   {const b=$('#prevScr'),h=(S.hist||[])[0];if(b){b.disabled=!h;b.title=h?('Bring back '+h.label):'No earlier scripture yet';}}
   {const L=S.live,box=$('#hlWords');if(box){const ok=L.mode==='scripture'&&L.text&&L.text.length;$('#hlD').style.display=ok?'':'none';
-    if(ok){const key=L.label+'|'+L.ver+'|'+(L.page||0),act=(S.hl&&S.hl.key===key)?S.hl.w:[],txt=L.text.map(v=>v.t).join(' '),sig=key+'|'+act.join(',')+'|'+txt.length;
-      if(sig!==HLSIG){HLSIG=sig;const set=new Set(act);box.innerHTML=txt.split(/(\s+)/).map(t=>/^\s*$/.test(t)?t:'<span class="hlw'+(set.has(hlNorm(t))?' on':'')+'" data-w="'+esc(hlNorm(t))+'">'+esc(t)+'</span>').join('');
+    if(ok){const key=L.label+'|'+L.ver+'|'+(L.page||0),act=(S.hl&&S.hl.key===key)?S.hl.w:[],txt=L.text.map(v=>v.t).join(' '),sig=key+'|'+JSON.stringify(act)+'|'+txt.length;if(!$('#hlSw').children.length)hlSwatches();
+      if(sig!==HLSIG){HLSIG=sig;const m=new Map(act);
+        box.innerHTML=L.text.map((v,vi)=>{let wi=0;return (L.text.length>1?'<sup class="kbd">'+v.n+'</sup> ':'')+v.t.split(/([\p{L}\p{N}'\u2019-]+)/u).map((x,i)=>{if(!(i%2))return esc(x);const p=vi+'.'+(wi++),c=m.get(p);return '<span class="hlw" data-p="'+p+'"'+(c?' style="background:'+c+';color:'+hlTxt(c)+'"':'')+'>'+esc(x)+'</span>';}).join('')+' ';}).join('');
         box._act=act;}}}}
   $('#recent').innerHTML=S.recent.map(r=>`<span class="chip2" data-q="${esc(r.q)}">${esc(r.label)}</span>`).join('');
   $('#rempty').classList.toggle('hide',S.recent.length>0);
