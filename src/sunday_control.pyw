@@ -49,7 +49,7 @@ import urllib.parse
 import urllib.request
 from urllib.parse import parse_qs, quote, urlparse
 
-APP_VERSION = "1.4.9"
+APP_VERSION = "1.5.0"
 def _data_root():
     """Where the app keeps its files: %APPDATA% on Windows, Application Support on a Mac, ~/.config on Linux."""
     if os.environ.get("APPDATA"):
@@ -2617,6 +2617,100 @@ def pptx_slides(data):
             pics.append((rels[bgb.get(_RID)], 1.0))
         slides.append({"title": "\n".join(title), "body": "\n".join(body), "pics": pics})
     return slides, z
+
+
+def _natkey(n):
+    return [int(x) if x.isdigit() else x.lower() for x in re.split(r"(\d+)", n)]
+
+
+_PS_EXPORT = r"""
+$ErrorActionPreference = 'Stop'
+$app = $null; $pres = $null
+try {
+  $app = New-Object -ComObject PowerPoint.Application
+  $pres = $app.Presentations.Open($args[0], -1, 0, 0)
+  $pres.Export($args[1], 'PNG', [int]$args[2], [int]$args[3])
+  Write-Output 'EXPORTED'
+} finally {
+  if ($pres) { try { $pres.Close() } catch {} }
+  if ($app) { try { $app.Quit() } catch {} }
+}
+"""
+
+
+def _ppt_export(pptx_path, outdir, w, h):
+    """Asks PowerPoint (Windows) to draw every slide as a picture. Returns the picture file paths in slide order."""
+    fake = os.environ.get("SUNDAY_TEST_EXPORT_DIR")
+    if fake:                                                             # tests only
+        for f in os.listdir(fake):
+            shutil.copy(os.path.join(fake, f), outdir)
+    else:
+        if os.name != "nt":
+            raise ValueError("Turning slides into pictures needs PowerPoint on Windows. In PowerPoint use File, Export, Change File Type, PNG, All slides, "
+                             "then press Import pictures here and choose all the pictures.")
+        ps = os.path.join(outdir, "export.ps1")
+        with open(ps, "w", encoding="utf-8-sig") as f:
+            f.write(_PS_EXPORT)
+        try:
+            r = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", ps, pptx_path, outdir, str(w), str(h)],
+                               capture_output=True, text=True, timeout=600, creationflags=CNW)
+        except subprocess.TimeoutExpired:
+            raise ValueError("PowerPoint took too long. Close any PowerPoint windows that are open and try again.")
+        except OSError:
+            raise ValueError("I could not start PowerShell to talk to PowerPoint.")
+        if "EXPORTED" not in (r.stdout or ""):
+            low = ((r.stderr or "") + (r.stdout or "")).lower()
+            if "class not registered" in low or "80040154" in low or "retrieving the com class" in low:
+                raise ValueError("PowerPoint is not installed on this computer. Export the slides as pictures from PowerPoint on any computer "
+                                 "(File, Export, Change File Type, PNG, All slides) and use Import pictures here.")
+            raise ValueError("PowerPoint could not export the slides: " + ((r.stderr or r.stdout or "").strip().splitlines() or ["unknown problem"])[0][:160])
+    pics = [os.path.join(outdir, f) for f in os.listdir(outdir) if f.lower().endswith((".png", ".jpg", ".jpeg"))]
+    return sorted(pics, key=lambda x: _natkey(os.path.basename(x)))
+
+
+def api_deck_pptx_pictures(name, data):
+    slides, z = pptx_slides(data)
+    pres = ET.fromstring(_zread(z, "ppt/presentation.xml"))
+    sz = pres.find("p:sldSz", _NS)
+    cx, cy = (int(sz.get("cx")), int(sz.get("cy"))) if sz is not None else (12192000, 6858000)
+    w, h = 1920, max(1, round(1920 * cy / cx))
+    tmp = tempfile.mkdtemp(prefix="sc_ppt_")
+    try:
+        src = os.path.join(tmp, "in.pptx")
+        with open(src, "wb") as f:
+            f.write(data)
+        out = os.path.join(tmp, "out")
+        os.makedirs(out)
+        pics = _ppt_export(src, out, w, h)
+        if not pics:
+            raise ValueError("PowerPoint did not make any pictures.")
+        items = []
+        for pth in pics[:300]:
+            with open(pth, "rb") as f:
+                items.append(api_media_upload(os.path.basename(pth), f.read())["item"]["id"])
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    labels = [((x["title"] or x["body"]).splitlines() or [""])[0][:40] for x in slides] if len(slides) == len(items) else [""] * len(items)
+    nm = os.path.splitext(os.path.basename(name))[0][:60] or "PowerPoint"
+    with LOCK:
+        r = api_deck_save({"deck": {"id": "", "name": nm, "slides": [{"id": uuid.uuid4().hex[:8], "text": "", "media": m, "label": labels[i] or f"Slide {i + 1}"} for i, m in enumerate(items)]}})
+    r.update(slides=len(items), pictures=len(items), skipped=0)
+    return r
+
+
+def api_deck_from_media(req):
+    """A deck of picture slides from pictures already in the media library (used by 'Import pictures')."""
+    ids = [str(x) for x in (req.get("ids") or [])][:300]
+    slides = []
+    for i, mid in enumerate(ids):
+        m, _ = _media_path(mid)
+        if m and m.get("kind") == "image":
+            slides.append({"id": uuid.uuid4().hex[:8], "text": "", "media": mid, "label": str(m.get("name") or f"Slide {i + 1}")[:40]})
+    if not slides:
+        raise ValueError("None of those were pictures.")
+    r = api_deck_save({"deck": {"id": "", "name": str(req.get("name") or "Pictures")[:60], "slides": slides}})
+    r.update(slides=len(slides), pictures=len(slides), skipped=0)
+    return r
 
 
 def api_deck_pptx(name, data):
@@ -5419,7 +5513,7 @@ def api_restore_dismiss(req):
 MASTER_POST = {"/api/lookup": api_lookup, "/api/show": api_show, "/api/queue/add": api_queue_add,
                "/api/queue/edit": api_queue_edit, "/api/step": api_step, "/api/display": api_display,
                "/api/scale": api_scale, "/api/settings": api_settings, "/api/goto": api_goto, "/api/pp": api_pp, "/api/search": api_search,
-               "/api/board": api_board, "/api/bgvideo": api_bgvideo, "/api/update": api_update, "/api/layout": api_layout, "/api/lt/save": api_lt_save, "/api/lt/delete": api_lt_delete, "/api/lt/show": api_lt_show, "/api/lt/hide": api_lt_hide, "/api/stagemsg": api_stagemsg, "/api/prevscr": api_prevscr, "/api/lt/style": api_lt_style, "/api/heard/act": api_heard_act, "/api/heard/set": api_heard_set, "/api/heard/try": api_heard_try, "/api/heard/clear": api_heard_clear, "/api/tk/save": api_tk_save, "/api/tk/delete": api_tk_delete, "/api/tk/show": api_tk_show, "/api/tk/hide": api_tk_hide, "/api/tk/style": api_tk_style, "/api/media/convert": api_media_convert, "/api/sermon/get": api_sermon_get, "/api/sermon/settings": api_sermon_settings, "/api/sermon/find": api_sermon_find, "/api/sermon/check": api_sermon_check, "/api/sermon/mic": api_sermon_mic, "/api/sermon/clear": api_sermon_clear, "/api/sermon/dismiss": api_sermon_dismiss, "/api/sermon/send": api_sermon_send, "/api/sermon/note": api_sermon_note, "/api/quote/add": api_quote_add, "/api/quote/list": api_quote_list, "/api/quote/edit": api_quote_edit, "/api/quote/show": api_quote_show, "/api/quote/ppclear": api_quote_ppclear, "/api/cam": api_cam, "/api/cam/report": api_cam_report, "/api/song/list": api_song_list, "/api/song/save": api_song_save, "/api/song/delete": api_song_delete, "/api/song/setlist": api_song_setlist, "/api/deck/list": api_deck_list, "/api/deck/save": api_deck_save, "/api/deck/delete": api_deck_delete, "/api/deck/show": api_deck_show, "/api/media/rename": api_media_rename, "/api/media/order": api_media_order, "/api/media/delete": api_media_delete, "/api/media/show": api_media_show, "/api/media/ctl": api_media_ctl, "/api/theme/save": api_theme_save, "/api/theme/delete": api_theme_delete, "/api/plan/clear": api_plan_clear, "/api/plan/preview": api_plan_preview, "/api/plan/apply": api_plan_apply, "/api/bible/set": api_bible_set, "/api/bible/remove": api_bible_remove, "/api/extract": api_extract, "/api/runsheet": api_runsheet,
+               "/api/board": api_board, "/api/bgvideo": api_bgvideo, "/api/update": api_update, "/api/layout": api_layout, "/api/lt/save": api_lt_save, "/api/lt/delete": api_lt_delete, "/api/lt/show": api_lt_show, "/api/lt/hide": api_lt_hide, "/api/stagemsg": api_stagemsg, "/api/deck/frommedia": api_deck_from_media, "/api/prevscr": api_prevscr, "/api/lt/style": api_lt_style, "/api/heard/act": api_heard_act, "/api/heard/set": api_heard_set, "/api/heard/try": api_heard_try, "/api/heard/clear": api_heard_clear, "/api/tk/save": api_tk_save, "/api/tk/delete": api_tk_delete, "/api/tk/show": api_tk_show, "/api/tk/hide": api_tk_hide, "/api/tk/style": api_tk_style, "/api/media/convert": api_media_convert, "/api/sermon/get": api_sermon_get, "/api/sermon/settings": api_sermon_settings, "/api/sermon/find": api_sermon_find, "/api/sermon/check": api_sermon_check, "/api/sermon/mic": api_sermon_mic, "/api/sermon/clear": api_sermon_clear, "/api/sermon/dismiss": api_sermon_dismiss, "/api/sermon/send": api_sermon_send, "/api/sermon/note": api_sermon_note, "/api/quote/add": api_quote_add, "/api/quote/list": api_quote_list, "/api/quote/edit": api_quote_edit, "/api/quote/show": api_quote_show, "/api/quote/ppclear": api_quote_ppclear, "/api/cam": api_cam, "/api/cam/report": api_cam_report, "/api/song/list": api_song_list, "/api/song/save": api_song_save, "/api/song/delete": api_song_delete, "/api/song/setlist": api_song_setlist, "/api/deck/list": api_deck_list, "/api/deck/save": api_deck_save, "/api/deck/delete": api_deck_delete, "/api/deck/show": api_deck_show, "/api/media/rename": api_media_rename, "/api/media/order": api_media_order, "/api/media/delete": api_media_delete, "/api/media/show": api_media_show, "/api/media/ctl": api_media_ctl, "/api/theme/save": api_theme_save, "/api/theme/delete": api_theme_delete, "/api/plan/clear": api_plan_clear, "/api/plan/preview": api_plan_preview, "/api/plan/apply": api_plan_apply, "/api/bible/set": api_bible_set, "/api/bible/remove": api_bible_remove, "/api/extract": api_extract, "/api/runsheet": api_runsheet,
                "/api/timer": api_timer, "/api/lan": api_lan,
                "/api/preflight": api_preflight, "/api/backup/export": api_backup_export, "/api/backup/import": api_backup_import, "/api/backup/list": api_backup_list,
                "/api/backup/restore": api_backup_restore, "/api/restore/do": api_restore_do, "/api/restore/dismiss": api_restore_dismiss}
@@ -5612,8 +5706,11 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send(200, api_bible_upload(name, raw, abbr))
             if u.path == "/api/deck/pptx" and role == "master":
                 name = os.path.basename(parse_qs(u.query).get("name", ["slides.pptx"])[0])
-                with LOCK:
-                    return self._send(200, api_deck_pptx(name, raw))
+                mode = parse_qs(u.query).get("mode", ["pictures"])[0]
+                if mode == "text":
+                    with LOCK:
+                        return self._send(200, api_deck_pptx(name, raw))
+                return self._send(200, api_deck_pptx_pictures(name, raw))
             if u.path == "/api/plan/upload" and role == "master":
                 name = os.path.basename(parse_qs(u.query).get("name", ["notes"])[0])
                 return self._send(200, api_plan_upload(name, raw))
@@ -7129,7 +7226,7 @@ dialog::backdrop{background:rgba(6,7,9,.66);backdrop-filter:blur(2px)}
  <div class="row" style="justify-content:flex-end"><button class="btn" id="remclose">Close</button></div></dialog>
 
 <div class="view hide" id="v-sld"><div class="cols2 sldw"><div class="col"><section class="panel grow"><div class="ph"><h2>Slides</h2><div class="seg" id="sldMode"><button data-m="p" class="on">&#9654; Present</button><button data-m="e">&#9998; Edit</button></div></div><div class="pb">
- <div class="row"><select id="sldDeck" class="sel" style="min-width:230px"></select><button class="btn sm" id="sldNew">+ New deck</button><button class="btn sm" id="sldPpt" title="Make a deck from a PowerPoint (.pptx) file: its words, and its large pictures">Import PowerPoint&hellip;</button><input type="file" id="sldPptFile" accept=".pptx" class="hide"><button class="btn sm" id="sldRen">Rename</button><button class="btn sm" id="sldDup">Duplicate</button><button class="btn sm" id="sldDel">Delete deck</button><span id="sldMsg" class="kbd"></span></div>
+ <div class="row"><select id="sldDeck" class="sel" style="min-width:230px"></select><button class="btn sm" id="sldNew">+ New deck</button><button class="btn sm" id="sldPpt" title="PowerPoint draws every slide as a picture, so it looks exactly as it does in PowerPoint (needs PowerPoint on this computer)">Import PowerPoint&hellip;</button><button class="btn sm" id="sldPics" title="Make a deck from pictures you exported from PowerPoint (File, Export, PNG, All slides)">Import pictures&hellip;</button><button class="btn sm" id="sldPptTxt" title="Only the words, as editable text slides">Words only&hellip;</button><input type="file" id="sldPptFile" accept=".pptx" class="hide"><input type="file" id="sldPicFiles" accept="image/png,image/jpeg" multiple class="hide"><button class="btn sm" id="sldRen">Rename</button><button class="btn sm" id="sldDup">Duplicate</button><button class="btn sm" id="sldDel">Delete deck</button><span id="sldMsg" class="kbd"></span></div>
  <div class="kbd" id="sldHelp" style="margin:8px 0">Click a slide to put it on the screen. Then use <kbd>&rarr;</kbd> and <kbd>&larr;</kbd> to move through the deck.</div>
  <div class="row hide" id="sldTools"><button class="btn sm" id="sldAdd">+ Slide</button><button class="btn sm" id="sldAddPic">+ Picture slide</button><button class="btn sm" id="sldPaste">Paste text&hellip;</button></div>
  <div class="hide" id="sldPasteBox" style="margin:8px 0"><textarea id="sldPasteTxt" rows="6" placeholder="Paste your text here. A blank line starts a new slide."></textarea><div class="row" style="margin-top:6px"><button class="btn pri sm" id="sldPasteGo">Make slides</button><button class="btn sm" id="sldPasteX">Cancel</button></div></div>
@@ -7856,12 +7953,20 @@ function refreshThumb(){const d=curDeck(),sl=d&&d.slides[SI],c=$(`#sldGrid .sld[
 $$('#sldMode button').forEach(b=>b.onclick=()=>{SMODE=b.dataset.m;sldRender(true);});
 $('#sldDeck').onchange=e=>{CD=e.target.value;try{localStorage.setItem('sc-deck',CD);}catch(x){}SI=0;sldRender(true);};
 async function sldSaveNow(d){const r=await api('/api/deck/save',{deck:d});if(r.ok){const i=DK.findIndex(x=>x.id===r.id);if(i>=0)DK[i]=r.deck;else DK.push(r.deck);CD=r.id;try{localStorage.setItem('sc-deck',CD);}catch(x){}}else $('#sldMsg').textContent=r.error;return r;}
-$('#sldPpt').onclick=()=>$('#sldPptFile').click();
-$('#sldPptFile').onchange=async e=>{const f=e.target.files[0];e.target.value='';if(!f)return;const m=$('#sldMsg');m.textContent='Reading '+f.name+'\u2026';
-  const r=await fetch('/api/deck/pptx?name='+encodeURIComponent(f.name)+'&t='+T,{method:'POST',headers:{'X-Token':T},body:f}).then(r=>r.json()).catch(()=>({ok:false,error:'Upload failed.'}));
-  if(!r.ok){m.textContent=r.error;return;}
-  const i=DK.findIndex(x=>x.id===r.id);if(i>=0)DK[i]=r.deck;else DK.push(r.deck);CD=r.id;try{localStorage.setItem('sc-deck',CD);}catch(x){}SI=0;sldRender(true);
-  m.textContent='Imported '+r.slides+' slide'+(r.slides===1?'':'s')+(r.pictures?' with '+r.pictures+' picture'+(r.pictures===1?'':'s'):'')+(r.skipped?'; '+r.skipped+' empty slide'+(r.skipped===1?' was':'s were')+' left out':'')+'.';};
+var PPTMODE='pictures';
+function sldGotDeck(r){const m=$('#sldMsg');const i=DK.findIndex(x=>x.id===r.id);if(i>=0)DK[i]=r.deck;else DK.push(r.deck);CD=r.id;try{localStorage.setItem('sc-deck',CD);}catch(x){}SI=0;sldRender(true);
+  m.textContent='Imported '+r.slides+' slide'+(r.slides===1?'':'s')+(PPTMODE==='text'&&r.pictures?' with '+r.pictures+' picture'+(r.pictures===1?'':'s'):'')+(r.skipped?'; '+r.skipped+' empty slide'+(r.skipped===1?' was':'s were')+' left out':'')+'.';}
+$('#sldPpt').onclick=()=>{PPTMODE='pictures';$('#sldPptFile').click();};
+$('#sldPptTxt').onclick=()=>{PPTMODE='text';$('#sldPptFile').click();};
+$('#sldPptFile').onchange=async e=>{const f=e.target.files[0];e.target.value='';if(!f)return;const m=$('#sldMsg');
+  m.textContent=PPTMODE==='text'?'Reading '+f.name+'\u2026':'PowerPoint is drawing the slides, this can take a minute\u2026';
+  const r=await fetch('/api/deck/pptx?mode='+PPTMODE+'&name='+encodeURIComponent(f.name)+'&t='+T,{method:'POST',headers:{'X-Token':T},body:f}).then(r=>r.json()).catch(()=>({ok:false,error:'Upload failed.'}));
+  if(!r.ok){m.textContent=r.error;return;}sldGotDeck(r);};
+$('#sldPics').onclick=()=>$('#sldPicFiles').click();
+$('#sldPicFiles').onchange=async e=>{const fs=[...e.target.files].sort((a,b)=>a.name.localeCompare(b.name,undefined,{numeric:true}));e.target.value='';if(!fs.length)return;
+  const n=prompt('Name for the new deck',(fs[0].name.replace(/[-_ ]*\d*\.[A-Za-z]+$/,'')||'Slides'));if(!n)return;
+  const it=await medUpload(fs);if(!it.length)return;
+  const r=await api('/api/deck/frommedia',{name:n,ids:it.map(x=>x.id)});if(!r.ok){$('#sldMsg').textContent=r.error;return;}PPTMODE='pictures';sldGotDeck(r);};
 $('#sldNew').onclick=async()=>{const n=prompt('Name for the new deck','New deck');if(!n)return;await sldSaveNow({id:'',name:n,slides:[{id:rid(),text:''}]});SI=0;SMODE='e';sldRender(true);};
 $('#sldRen').onclick=async()=>{const d=curDeck(),n=d&&prompt('New name',d.name);if(n){d.name=n;await sldSaveNow(d);sldRender(true);}};
 $('#sldDup').onclick=async()=>{const d=curDeck();if(!d)return;await sldSaveNow({id:'',name:d.name+' copy',slides:d.slides.map(x=>Object.assign({},x,{id:rid()}))});SI=0;sldRender(true);};
