@@ -49,7 +49,7 @@ import urllib.parse
 import urllib.request
 from urllib.parse import parse_qs, quote, urlparse
 
-APP_VERSION = "1.5.4"
+APP_VERSION = "1.5.5"
 def _data_root():
     """Where the app keeps its files: %APPDATA% on Windows, Application Support on a Mac, ~/.config on Linux."""
     if os.environ.get("APPDATA"):
@@ -1214,7 +1214,7 @@ _THEME_COLORS = ("bg", "bg2", "color", "outlineColor", "refColor")
 _THEME_NUMS = {"angle": (0, 360), "dim": (0, 0.9), "weight": (100, 900), "outline": (0, 8), "lineH": (1.0, 1.8), "padX": (0, 20),
                "padY": (0, 20), "refSize": (2, 8), "maxSize": (6, 22)}
 _THEME_ENUMS = {"bgType": ("color", "gradient", "image"), "align": ("left", "center", "right"),
-                "valign": ("top", "middle", "bottom"), "refPos": ("br", "bl", "bc", "tc")}
+                "valign": ("top", "middle", "bottom"), "refPos": ("br", "bl", "bc", "tc", "tl", "tr")}
 _THEME_BOOLS = ("italic", "caps", "shadow", "refShow")
 
 
@@ -1615,7 +1615,7 @@ VER = [1]
 LAST_SEEN = [time.time()]
 
 DEFAULT_SETTINGS = {"theme": "dark", "font": "Segoe UI", "vnums": False, "maxch": 520, "align": "center", "view": "verse",
-                    "show_version": True, "splash": True, "setup_done": False, "last_backup": 0, "themes": [], "media": [], "upd_check": True, "upd_skip": "", "lay_scr": "full", "lay_sly": "full", "hear_ref": "auto", "hear_txt": "ask", "autoadv": "off", "lw_pos": "bottom", "lw_edge": 4, "lw_h": 20, "lw_op": 86, "lt_maxch": 200}
+                    "show_version": True, "splash": True, "setup_done": False, "last_backup": 0, "themes": [], "media": [], "upd_check": True, "upd_skip": "", "lay_scr": "full", "lay_sly": "full", "hear_ref": "auto", "hear_txt": "ask", "autoadv": "off", "lw_ref_pos": "below", "lw_ref_size": 60, "lw_ref_align": "right", "lw_pos": "bottom", "lw_edge": 4, "lw_h": 20, "lw_op": 86, "lt_maxch": 200}
 SETTINGS = dict(DEFAULT_SETTINGS)
 LIVE = {"mode": "blank", "label": "", "qid": None, "page": 0, "pagecount": 0, "text": [], "scale": 1.0,
         "book": None, "chapter": None, "verse": None, "pstart": None, "pend": None, "plabel": "",
@@ -2071,6 +2071,12 @@ def api_layout(req):
         SETTINGS["lw_pos"] = req["lw_pos"]
     if "lw_edge" in req:
         SETTINGS["lw_edge"] = max(0, min(15, int(req["lw_edge"])))
+    for k, ok in (("lw_ref_pos", ("above", "below")), ("lw_ref_align", ("left", "center", "right"))):
+        if req.get(k) in ok:
+            SETTINGS[k] = req[k]
+    for k, lo, hi in (("lw_ref_size", 25, 150),):
+        if k in req:
+            SETTINGS[k] = max(lo, min(hi, int(req[k])))
     if "lw_h" in req:
         SETTINGS["lw_h"] = max(10, min(45, int(req["lw_h"])))
     if "lw_op" in req:
@@ -6749,7 +6755,7 @@ function applyTheme(t,E,u,mediaUrl){
   const x=E.txt.style;x.textAlign=t.align;x.fontWeight=t.weight;x.fontStyle=t.italic?'italic':'normal';x.lineHeight=t.lineH;x.textTransform=t.caps?'uppercase':'none';
   x.textShadow=t.shadow?'0 .04em .14em rgba(0,0,0,.75)':'none';x.webkitTextStroke=t.outline>0?t.outline+'px '+t.outlineColor:'0';x.paintOrder='stroke fill';
   E.box.style.alignItems={top:'flex-start',middle:'center',bottom:'flex-end'}[t.valign];E.box.style.padding=t.padY+u+' '+t.padX+u+' 1'+u;
-  const f=E.ref.style;f.display=t.refShow?'block':'none';f.color=t.refColor;f.fontSize='max('+t.refSize+u+','+(u==='vmin'?18:6)+'px)';f.textAlign={br:'right',bl:'left',bc:'center',tc:'center'}[t.refPos];f.order=t.refPos==='tc'?-1:0;f.padding='1'+u+' '+t.padX+u+' '+t.padY+u;f.textShadow=x.textShadow;
+  const f=E.ref.style;f.display=t.refShow?'block':'none';f.color=t.refColor;f.fontSize='max('+t.refSize+u+','+(u==='vmin'?18:6)+'px)';const rtop=t.refPos[0]==='t';f.textAlign={br:'right',bl:'left',bc:'center',tc:'center',tl:'left',tr:'right'}[t.refPos]||'right';f.order=rtop?-1:0;f.padding=rtop?(t.padY+u+' '+t.padX+u+' 1'+u):('1'+u+' '+t.padX+u+' '+t.padY+u);f.textShadow=x.textShadow;
 }
 const T="__TOKEN__";
 const $=(s,r=document)=>r.querySelector(s), $$=(s,r=document)=>[...r.querySelectorAll(s)];
@@ -6850,6 +6856,9 @@ body.lower #box{box-sizing:border-box;flex:0 0 calc(var(--lwh,20vh)*.76);min-hei
 body.lower #ref{margin:0 5vmin var(--lwe,4vmin);padding:.2vmin 3vmin 1.2vmin!important;background:var(--lwb);border-left:1.1vmin solid var(--lta,#6d5dfc)}
 body.lower #ref:empty{padding:0!important;margin-top:0;background:none;border:0}body.lower #box:has(+ #ref:empty){margin-bottom:var(--lwe,4vmin)}
 body.lower #txt,body.lower #ref{color:#fff!important;text-shadow:0 .2vmin 1.2vmin rgba(0,0,0,.65)}
+body.lower.refup #ref{order:-1;margin:0 5vmin 0}body.lower.refup #box{margin-bottom:var(--lwe,4vmin)}
+body.lower.lwtop.refup #ref{margin:var(--lwe,4vmin) 5vmin 0}body.lower.lwtop.refup #box{margin-top:0;margin-bottom:0}
+body.lower.refup #ref:empty{margin:0}body.lower.refup #box:has(+ #ref:empty){margin-bottom:var(--lwe,4vmin)}body.lower.lwtop.refup #box:has(+ #ref:empty){margin-top:var(--lwe,4vmin);margin-bottom:0}
 body.lower.lwtop{justify-content:flex-start}body.lower.lwtop #box{margin-top:var(--lwe,4vmin)}body.lower.lwtop #ref{margin-bottom:0}body.lower.lwtop #box:has(+ #ref:empty){margin-bottom:0}
 body.clear{background:transparent!important}body.clear #bgv,body.clear #dim{display:none!important}body.clear #txt,body.clear #ref{text-shadow:0 .25vmin 1.6vmin rgba(0,0,0,.85),0 0 .6vmin rgba(0,0,0,.7)}
 #tk{position:fixed;left:0;right:0;height:var(--tkh,7vmin);overflow:hidden;z-index:7;display:none;align-items:center;background:var(--tkb,#0b0e18);color:var(--tkc,#fff);font-weight:600;white-space:nowrap}
@@ -6898,6 +6907,7 @@ function fit(){
   let lo=12,hi=Math.min(innerWidth,innerHeight)*(LOWERNOW?5.6:((TH&&TH.maxSize)||16))/100,best=lo;
   for(let k=0;k<14;k++){const mid=(lo+hi)/2;txt.style.fontSize=mid+'px';if(txt.offsetHeight<=avail){best=mid;lo=mid;}else hi=mid;}
   txt.style.fontSize=(best*(L.mode==='slide'?(L.slide.size||100)/100:(L.scale||1)))+'px';
+  if(LOWERNOW)ref.style.fontSize=Math.max(11,parseFloat(txt.style.fontSize)*((ST.settings.lw_ref_size==null?60:ST.settings.lw_ref_size)/100))+'px';
 }
 function showMedia(m){const med=$('#med');med.style.display='block';const k=m.id+'|'+m.stamp;
   if(k!==MEDKEY){MEDKEY=k;med.innerHTML='';const el=document.createElement(m.kind==='video'?'video':'img');el.src='/media/'+m.id+'?t='+T;el.style.cssText='width:100%;height:100%';if(m.kind==='video'){el.playsInline=true;el.preload='auto';el.onerror=()=>{const h=$('#hint');if(h){h.textContent='This video cannot be played here. Convert it in the Media tab.';h.style.opacity=1;setTimeout(()=>h.style.opacity=0,8000);}};}med.appendChild(el);MEDEL=el;}
@@ -6949,8 +6959,9 @@ function render(S){
   const sk=Object.assign({},s,{media:(s.media||[]).map(m=>[m.id,m.kind,m.ext,m.size])});
   const TKO=tkOf(S),tkcls=TKO.on?(TKO.c.pos==='top'?' tkt':' tkb'):'';const k=JSON.stringify([L,sk,innerWidth,innerHeight,tkcls,TKO.h,S.hl]);if(k===key)return;key=k;camSync(L.cam);{const h=$('#pph');if(h)h.style.display='none';}
   LOWERNOW=(L.mode==='scripture'&&s.lay_scr==='lower')||(L.mode==='slide'&&!!L.slide&&!L.slide.media&&String(L.slide.deck||'').startsWith('song:')&&s.lay_sly==='lower');
-  document.body.className=(L.mode==='black'?'black':'')+(CLEAR?' clear':'')+(LOWERNOW?' lower':'')+(LOWERNOW&&s.lw_pos==='top'?' lwtop':'')+tkcls;document.body.style.setProperty('--tkh',(TKO.h)+'vmin');document.body.style.setProperty('--lta',(s.lt&&s.lt.accent)||'#6d5dfc');document.body.style.setProperty('--lwe',(s.lw_edge==null?4:s.lw_edge)+'vmin');document.body.style.setProperty('--lwh',(s.lw_h||20)+'vh');document.body.style.setProperty('--lwo',s.lw_op==null?86:s.lw_op);
+  document.body.className=(L.mode==='black'?'black':'')+(CLEAR?' clear':'')+(LOWERNOW?' lower':'')+(LOWERNOW&&s.lw_pos==='top'?' lwtop':'')+(LOWERNOW&&s.lw_ref_pos==='above'?' refup':'')+tkcls;document.body.style.setProperty('--tkh',(TKO.h)+'vmin');document.body.style.setProperty('--lta',(s.lt&&s.lt.accent)||'#6d5dfc');document.body.style.setProperty('--lwe',(s.lw_edge==null?4:s.lw_edge)+'vmin');document.body.style.setProperty('--lwh',(s.lw_h||20)+'vh');document.body.style.setProperty('--lwo',s.lw_op==null?86:s.lw_op);
   TH=themeOf(s);applyTheme(TH,{root:document.body,dim:$('#dim'),box,txt,ref},'vmin',id=>'/media/'+id+'?t='+T);
+  if(LOWERNOW){ref.style.textAlign=s.lw_ref_align||'right';ref.style.order=s.lw_ref_pos==='above'?-1:0;ref.style.padding='';}   /* the lower third has its own reference settings; the theme's are for the full screen */
   {const BV=s.bgvideo||{},byId=id=>(s.media||[]).find(m=>m.id===id&&m.kind==='video');let vm=null,dm=TH.dim!=null?TH.dim:0.35;
    if(L.mode==='slide'&&L.slide&&!L.slide.media){const sl0=L.slide;
      if(sl0.bg&&sl0.bg.startsWith('media:'))vm=byId(sl0.bg.slice(6))||null;
@@ -7743,6 +7754,9 @@ dialog::backdrop{background:rgba(6,7,9,.66);backdrop-filter:blur(2px)}
    <h2 style="margin:16px 0 6px;font-size:13px;color:var(--mut)">Scripture and lyrics as a lower third</h2>
    <p class="kbd">Used when <i>Scripture shows as</i> or <i>Lyrics show as</i> is set to Lower third. The live panel on the right shows the result.</p>
    <div class="row" style="margin-top:6px;align-items:center"><span class="kbd" style="flex:0 0 96px">Position</span><div class="seg" id="lwPos"><button data-v="bottom">Bottom</button><button data-v="top">Top</button></div></div>
+   <div class="row" style="margin-top:6px;align-items:center"><span class="kbd" style="flex:0 0 96px">Reference</span><div class="seg" id="lwRfPos"><button data-v="below">Below the text</button><button data-v="above">Above the text</button></div></div>
+   <div class="row" style="margin-top:6px;align-items:center"><span class="kbd" style="flex:0 0 96px">Reference side</span><div class="seg" id="lwRfAl"><button data-v="left">Left</button><button data-v="center">Centre</button><button data-v="right">Right</button></div></div>
+   <label class="l">Reference size: <span id="lwRfSzV">60</span>% of the verse text</label><input type="range" id="lwRfSz" min="25" max="150" step="5" value="60">
    <label class="l">Distance from the edge: <span id="lwEV">4</span></label><input type="range" id="lwE" min="0" max="15" step="1" value="4">
    <label class="l">Height of the bar: <span id="lwHV">20</span>% of the screen</label><input type="range" id="lwH" min="10" max="45" step="1" value="20">
    <label class="l">How solid the bar is: <span id="lwOV">86</span>% (lower lets more of the picture show through)</label><input type="range" id="lwO" min="0" max="100" step="2" value="86">
@@ -8606,7 +8620,7 @@ const TF=[{k:'name',l:'Theme name',t:'text',w:1},
  {k:'lineH',l:'Line spacing',t:'range',min:1,max:1.8,step:0.05},{k:'padX',l:'Side margin',t:'range',min:0,max:20,step:1},{k:'padY',l:'Top margin',t:'range',min:0,max:20,step:1},
  {k:'shadow',l:'Soft shadow behind the text',t:'chk'},{k:'outline',l:'Outline thickness',t:'range',min:0,max:8,step:0.5},{k:'outlineColor',l:'Outline colour',t:'color',if:['outline','>0']},
  {k:'italic',l:'Italic',t:'chk'},{k:'caps',l:'ALL CAPITALS',t:'chk'},
- {k:'refShow',l:'Show the reference (like John 3:16)',t:'chk'},{k:'refPos',l:'Reference position',t:'sel',o:[['br','Bottom right'],['bl','Bottom left'],['bc','Bottom centre'],['tc','Top centre']]},
+ {k:'refShow',l:'Show the reference (like John 3:16)',t:'chk'},{k:'refPos',l:'Reference position',t:'sel',o:[['br','Bottom right'],['bl','Bottom left'],['bc','Bottom centre'],['tc','Top centre'],['tl','Top left'],['tr','Top right']]},
  {k:'refColor',l:'Reference colour',t:'color'},{k:'refSize',l:'Reference size',t:'range',min:2,max:8,step:0.2}];
 let TSEL=null,TED=null,TSAVE=null,TLK='';
 const allThemes=()=>BUILTIN_THEMES.concat((ST&&ST.settings.themes)||[]);
@@ -8844,6 +8858,8 @@ function ltPrev(){const b=$('#ltPrevBox');if(!b||!b.clientHeight)return;ltBuild(
 function lwSync(){
   const s=(ST&&ST.settings)||{},ae=document.activeElement&&document.activeElement.id;if(!$('#lwH'))return;
   $$('#lwPos button').forEach(b=>b.classList.toggle('on',b.dataset.v===(s.lw_pos||'bottom')));
+  [['lwRfPos','lw_ref_pos','below'],['lwRfAl','lw_ref_align','right']].forEach(([id,k,d])=>$$('#'+id+' button').forEach(b=>b.classList.toggle('on',b.dataset.v===(s[k]||d))));
+  [['lwRfSz','lw_ref_size',60]].forEach(([id,k,d])=>{if(ae!==id)$('#'+id).value=s[k]==null?d:s[k];$('#'+id+'V').textContent=s[k]==null?d:s[k];});
   if(ae!=='lwE')$('#lwE').value=s.lw_edge==null?4:s.lw_edge;$('#lwEV').textContent=s.lw_edge==null?4:s.lw_edge;if(ae!=='lwH')$('#lwH').value=s.lw_h||20;$('#lwHV').textContent=s.lw_h||20;if(ae!=='lwO')$('#lwO').value=s.lw_op==null?86:s.lw_op;$('#lwOV').textContent=s.lw_op==null?86:s.lw_op;
 }
 let TKEDIT='',TKRK='';
@@ -8922,6 +8938,8 @@ $$('#layScr button').forEach(b=>b.onclick=()=>api('/api/layout',{lay_scr:b.datas
   ['ltStyle','ltAcc','ltPos','ltV','ltHold'].forEach(i=>$('#'+i).onchange=sv);$('#ltAcc').oninput=()=>{ltPrev();sv();};$('#ltEdge').oninput=()=>{$('#ltEdgeV').textContent=$('#ltEdge').value;ltPrev();sv();};$('#ltSize').oninput=()=>{$('#ltSizeV').textContent=$('#ltSize').value;ltPrev();sv();};
   ['ltStyle','ltPos','ltV'].forEach(i=>$('#'+i).addEventListener('change',ltPrev));
   $$('#lwPos button').forEach(b=>b.onclick=()=>api('/api/layout',{lw_pos:b.dataset.v}));
+  [['lwRfPos','lw_ref_pos'],['lwRfAl','lw_ref_align']].forEach(([id,k])=>$$('#'+id+' button').forEach(b=>b.onclick=()=>api('/api/layout',{[k]:b.dataset.v})));
+  [['lwRfSz','lw_ref_size']].forEach(([id,k])=>{$('#'+id).oninput=()=>{$('#'+id+'V').textContent=$('#'+id).value;clearTimeout($('#'+id)._t);$('#'+id)._t=setTimeout(()=>api('/api/layout',{[k]:+$('#'+id).value}),120);};});
   const lws=()=>{clearTimeout(lws.t);lws.t=setTimeout(()=>api('/api/layout',{lw_h:+$('#lwH').value,lw_op:+$('#lwO').value,lw_edge:+$('#lwE').value}),120);};$('#lwE').oninput=()=>{$('#lwEV').textContent=$('#lwE').value;lws();};
   $('#lwH').oninput=()=>{$('#lwHV').textContent=$('#lwH').value;lws();};$('#lwO').oninput=()=>{$('#lwOV').textContent=$('#lwO').value;lws();};
   const copyIt=async i=>{let ok=false;try{await navigator.clipboard.writeText(i.value);ok=true;}catch(e){}
