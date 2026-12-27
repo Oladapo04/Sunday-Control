@@ -23,6 +23,8 @@ import wave
 import csv
 import html as htmllib
 import zipfile
+import posixpath
+import xml.etree.ElementTree as ET
 from functools import lru_cache
 import io
 import json
@@ -47,7 +49,7 @@ import urllib.parse
 import urllib.request
 from urllib.parse import parse_qs, quote, urlparse
 
-APP_VERSION = "1.4.8"
+APP_VERSION = "1.4.9"
 def _data_root():
     """Where the app keeps its files: %APPDATA% on Windows, Application Support on a Mac, ~/.config on Linux."""
     if os.environ.get("APPDATA"):
@@ -2527,6 +2529,130 @@ def api_deck_save(req):
             LIVE.update(mode="blank", slide=None)
     bump()
     return {"ok": True, "id": clean["id"], "deck": clean}
+
+
+# ---- PowerPoint (.pptx) import for the Slides tab: words and big pictures, one deck slide per PowerPoint slide ----
+_NS = {"a": "http://schemas.openxmlformats.org/drawingml/2006/main", "p": "http://schemas.openxmlformats.org/presentationml/2006/main",
+       "r": "http://schemas.openxmlformats.org/officeDocument/2006/relationships"}
+_RID = "{" + _NS["r"] + "}embed"
+_PIC_EXT = (".png", ".jpg", ".jpeg", ".gif", ".webp")
+
+
+def _zread(z, name, cap=60 * 1024 * 1024):
+    info = z.getinfo(name)
+    if info.file_size > cap:
+        raise ValueError("A part of that PowerPoint file is too large to read.")
+    return z.read(name)
+
+
+def _rels(z, part):
+    d, f = posixpath.split(part)
+    rp = posixpath.join(d, "_rels", f + ".rels")
+    out = {}
+    if rp in z.namelist():
+        for r in ET.fromstring(_zread(z, rp)):
+            tgt = r.get("Target", "")
+            if r.get("TargetMode") == "External":
+                continue
+            out[r.get("Id")] = posixpath.normpath(tgt.lstrip("/") if tgt.startswith("/") else posixpath.join(d, tgt))
+    return out
+
+
+def _para_text(p):
+    out = []
+    for e in p.iter():
+        tag = e.tag.rsplit("}", 1)[-1]
+        if tag == "t" and e.text:
+            out.append(e.text)
+        elif tag == "br":
+            out.append("\n")
+    return "".join(out).replace("\x0b", "\n").strip()
+
+
+def pptx_slides(data):
+    """Reads a .pptx with the standard library: a list of {'title', 'body', 'pics': [(zip path, share of the slide covered)]}, in show order."""
+    try:
+        z = zipfile.ZipFile(io.BytesIO(data))
+    except zipfile.BadZipFile:
+        raise ValueError("That does not look like a PowerPoint (.pptx) file. If it is an old .ppt, open it in PowerPoint and save it as .pptx first.")
+    if "ppt/presentation.xml" not in z.namelist():
+        raise ValueError("That does not look like a PowerPoint (.pptx) file.")
+    pres = ET.fromstring(_zread(z, "ppt/presentation.xml"))
+    sz = pres.find("p:sldSz", _NS)
+    W, H = (int(sz.get("cx")), int(sz.get("cy"))) if sz is not None else (12192000, 6858000)
+    prel = _rels(z, "ppt/presentation.xml")
+    order = [prel.get(e.get("{" + _NS["r"] + "}id")) for e in pres.iter("{" + _NS["p"] + "}sldId")]
+    order = [x for x in order if x and x in z.namelist()] or sorted((n for n in z.namelist() if re.match(r"ppt/slides/slide\d+\.xml$", n)),
+                                                                   key=lambda n: int(re.findall(r"\d+", n)[-1]))
+    slides = []
+    for part in order[:300]:
+        root = ET.fromstring(_zread(z, part))
+        rels = _rels(z, part)
+        title, body, pics = [], [], []
+        tree = root.find("p:cSld/p:spTree", _NS)
+        for sp in (tree.iter() if tree is not None else []):
+            tag = sp.tag.rsplit("}", 1)[-1]
+            if tag == "sp":
+                ph = sp.find("p:nvSpPr/p:nvPr/p:ph", _NS)
+                kind = (ph.get("type") if ph is not None else "") or ""
+                if kind in ("sldNum", "dt", "ftr"):
+                    continue
+                paras = [_para_text(p) for p in sp.findall("p:txBody/a:p", _NS)]
+                paras = [t for t in paras if t]
+                (title if kind in ("title", "ctrTitle") else body).extend(paras)
+            elif tag == "graphicFrame":
+                for tr in sp.iter("{" + _NS["a"] + "}tr"):
+                    cells = [" ".join(_para_text(p) for p in tc.findall("a:txBody/a:p", _NS) if _para_text(p)) for tc in tr.findall("a:tc", _NS)]
+                    row = " | ".join(c for c in cells if c)
+                    if row:
+                        body.append(row)
+            elif tag == "pic":
+                b = sp.find("p:blipFill/a:blip", _NS)
+                ext = sp.find("p:spPr/a:xfrm/a:ext", _NS)
+                share = (int(ext.get("cx")) * int(ext.get("cy")) / float(W * H)) if ext is not None and b is not None else 0.0
+                if b is not None and rels.get(b.get(_RID)):
+                    pics.append((rels[b.get(_RID)], share))
+        bgb = root.find("p:cSld/p:bg//a:blip", _NS)
+        if bgb is not None and rels.get(bgb.get(_RID)):
+            pics.append((rels[bgb.get(_RID)], 1.0))
+        slides.append({"title": "\n".join(title), "body": "\n".join(body), "pics": pics})
+    return slides, z
+
+
+def api_deck_pptx(name, data):
+    slides, z = pptx_slides(data)
+    if not slides:
+        raise ValueError("There are no slides in that file.")
+    cache, out, pics_used, skipped = {}, [], 0, 0
+    for sl in slides:
+        big = sorted((x for x in sl["pics"] if x[1] >= 0.45 and os.path.splitext(x[0])[1].lower() in _PIC_EXT and x[0] in z.namelist()), key=lambda x: -x[1])
+        mid = ""
+        if big:
+            zn = big[0][0]
+            if zn not in cache:
+                try:
+                    cache[zn] = api_media_upload(posixpath.basename(zn), _zread(z, zn, 30 * 1024 * 1024))["item"]["id"]
+                except ValueError:
+                    cache[zn] = ""
+            mid = cache[zn]
+        text, head = sl["body"], sl["title"]
+        if not text and head:
+            text, head = head, ""
+        if not text and not mid:
+            skipped += 1
+            continue
+        s = {"id": uuid.uuid4().hex[:8], "text": text, "head": head, "label": ((sl["title"] or text).splitlines() or [""])[0][:40]}
+        if mid:
+            pics_used += 1
+            s["bg" if text else "media"] = ("media:" + mid) if text else mid
+        out.append(s)
+    if not out:
+        raise ValueError("I could not find any text or large pictures in that file.")
+    nm = os.path.splitext(os.path.basename(name))[0][:60] or "PowerPoint"
+    r = api_deck_save({"deck": {"id": "", "name": nm, "slides": out}})
+    r.update(slides=len(out), pictures=pics_used, skipped=skipped)
+    return r
+
 
 
 def api_deck_delete(req):
@@ -5484,6 +5610,10 @@ class Handler(BaseHTTPRequestHandler):
                 abbr = parse_qs(u.query).get("abbr", [""])[0]
                 with LOCK:
                     return self._send(200, api_bible_upload(name, raw, abbr))
+            if u.path == "/api/deck/pptx" and role == "master":
+                name = os.path.basename(parse_qs(u.query).get("name", ["slides.pptx"])[0])
+                with LOCK:
+                    return self._send(200, api_deck_pptx(name, raw))
             if u.path == "/api/plan/upload" and role == "master":
                 name = os.path.basename(parse_qs(u.query).get("name", ["notes"])[0])
                 return self._send(200, api_plan_upload(name, raw))
@@ -6999,7 +7129,7 @@ dialog::backdrop{background:rgba(6,7,9,.66);backdrop-filter:blur(2px)}
  <div class="row" style="justify-content:flex-end"><button class="btn" id="remclose">Close</button></div></dialog>
 
 <div class="view hide" id="v-sld"><div class="cols2 sldw"><div class="col"><section class="panel grow"><div class="ph"><h2>Slides</h2><div class="seg" id="sldMode"><button data-m="p" class="on">&#9654; Present</button><button data-m="e">&#9998; Edit</button></div></div><div class="pb">
- <div class="row"><select id="sldDeck" class="sel" style="min-width:230px"></select><button class="btn sm" id="sldNew">+ New deck</button><button class="btn sm" id="sldRen">Rename</button><button class="btn sm" id="sldDup">Duplicate</button><button class="btn sm" id="sldDel">Delete deck</button><span id="sldMsg" class="kbd"></span></div>
+ <div class="row"><select id="sldDeck" class="sel" style="min-width:230px"></select><button class="btn sm" id="sldNew">+ New deck</button><button class="btn sm" id="sldPpt" title="Make a deck from a PowerPoint (.pptx) file: its words, and its large pictures">Import PowerPoint&hellip;</button><input type="file" id="sldPptFile" accept=".pptx" class="hide"><button class="btn sm" id="sldRen">Rename</button><button class="btn sm" id="sldDup">Duplicate</button><button class="btn sm" id="sldDel">Delete deck</button><span id="sldMsg" class="kbd"></span></div>
  <div class="kbd" id="sldHelp" style="margin:8px 0">Click a slide to put it on the screen. Then use <kbd>&rarr;</kbd> and <kbd>&larr;</kbd> to move through the deck.</div>
  <div class="row hide" id="sldTools"><button class="btn sm" id="sldAdd">+ Slide</button><button class="btn sm" id="sldAddPic">+ Picture slide</button><button class="btn sm" id="sldPaste">Paste text&hellip;</button></div>
  <div class="hide" id="sldPasteBox" style="margin:8px 0"><textarea id="sldPasteTxt" rows="6" placeholder="Paste your text here. A blank line starts a new slide."></textarea><div class="row" style="margin-top:6px"><button class="btn pri sm" id="sldPasteGo">Make slides</button><button class="btn sm" id="sldPasteX">Cancel</button></div></div>
@@ -7726,6 +7856,12 @@ function refreshThumb(){const d=curDeck(),sl=d&&d.slides[SI],c=$(`#sldGrid .sld[
 $$('#sldMode button').forEach(b=>b.onclick=()=>{SMODE=b.dataset.m;sldRender(true);});
 $('#sldDeck').onchange=e=>{CD=e.target.value;try{localStorage.setItem('sc-deck',CD);}catch(x){}SI=0;sldRender(true);};
 async function sldSaveNow(d){const r=await api('/api/deck/save',{deck:d});if(r.ok){const i=DK.findIndex(x=>x.id===r.id);if(i>=0)DK[i]=r.deck;else DK.push(r.deck);CD=r.id;try{localStorage.setItem('sc-deck',CD);}catch(x){}}else $('#sldMsg').textContent=r.error;return r;}
+$('#sldPpt').onclick=()=>$('#sldPptFile').click();
+$('#sldPptFile').onchange=async e=>{const f=e.target.files[0];e.target.value='';if(!f)return;const m=$('#sldMsg');m.textContent='Reading '+f.name+'\u2026';
+  const r=await fetch('/api/deck/pptx?name='+encodeURIComponent(f.name)+'&t='+T,{method:'POST',headers:{'X-Token':T},body:f}).then(r=>r.json()).catch(()=>({ok:false,error:'Upload failed.'}));
+  if(!r.ok){m.textContent=r.error;return;}
+  const i=DK.findIndex(x=>x.id===r.id);if(i>=0)DK[i]=r.deck;else DK.push(r.deck);CD=r.id;try{localStorage.setItem('sc-deck',CD);}catch(x){}SI=0;sldRender(true);
+  m.textContent='Imported '+r.slides+' slide'+(r.slides===1?'':'s')+(r.pictures?' with '+r.pictures+' picture'+(r.pictures===1?'':'s'):'')+(r.skipped?'; '+r.skipped+' empty slide'+(r.skipped===1?' was':'s were')+' left out':'')+'.';};
 $('#sldNew').onclick=async()=>{const n=prompt('Name for the new deck','New deck');if(!n)return;await sldSaveNow({id:'',name:n,slides:[{id:rid(),text:''}]});SI=0;SMODE='e';sldRender(true);};
 $('#sldRen').onclick=async()=>{const d=curDeck(),n=d&&prompt('New name',d.name);if(n){d.name=n;await sldSaveNow(d);sldRender(true);}};
 $('#sldDup').onclick=async()=>{const d=curDeck();if(!d)return;await sldSaveNow({id:'',name:d.name+' copy',slides:d.slides.map(x=>Object.assign({},x,{id:rid()}))});SI=0;sldRender(true);};
