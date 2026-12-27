@@ -49,7 +49,7 @@ import urllib.parse
 import urllib.request
 from urllib.parse import parse_qs, quote, urlparse
 
-APP_VERSION = "1.5.2"
+APP_VERSION = "1.5.3"
 def _data_root():
     """Where the app keeps its files: %APPDATA% on Windows, Application Support on a Mac, ~/.config on Linux."""
     if os.environ.get("APPDATA"):
@@ -1607,7 +1607,7 @@ VER = [1]
 LAST_SEEN = [time.time()]
 
 DEFAULT_SETTINGS = {"theme": "dark", "font": "Segoe UI", "vnums": False, "maxch": 520, "align": "center", "view": "verse",
-                    "show_version": True, "splash": True, "setup_done": False, "last_backup": 0, "themes": [], "media": [], "upd_check": True, "upd_skip": "", "lay_scr": "full", "lay_sly": "full", "hear_ref": "auto", "hear_txt": "ask", "lw_pos": "bottom", "lw_edge": 4, "lw_h": 20, "lw_op": 86, "lt_maxch": 200}
+                    "show_version": True, "splash": True, "setup_done": False, "last_backup": 0, "themes": [], "media": [], "upd_check": True, "upd_skip": "", "lay_scr": "full", "lay_sly": "full", "hear_ref": "auto", "hear_txt": "ask", "autoadv": "off", "lw_pos": "bottom", "lw_edge": 4, "lw_h": 20, "lw_op": 86, "lt_maxch": 200}
 SETTINGS = dict(DEFAULT_SETTINGS)
 LIVE = {"mode": "blank", "label": "", "qid": None, "page": 0, "pagecount": 0, "text": [], "scale": 1.0,
         "book": None, "chapter": None, "verse": None, "pstart": None, "pend": None, "plabel": "",
@@ -3995,6 +3995,7 @@ def sermon_worker():
 # ---- listening for scripture: spoken references open by themselves, quoted text asks first ----
 HEARD = []                       # recent things the app heard: [{id, kind, label, ref, text, heard, state, t}]
 HEARD_OPEN = []                  # passages put on screen from speech: (book, chapter, first verse or None, last verse or None, time)
+AUTO = {"w": [], "n": 0, "mark": 0, "t": 0.0}   # words heard from the microphone, for following the reading
 HEARD_SEEN = {}                  # key -> time, so the same reference is not handled twice in a row
 _ONES = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10, "eleven": 11,
          "twelve": 12, "thirteen": 13, "fourteen": 14, "fifteen": 15, "sixteen": 16, "seventeen": 17, "eighteen": 18, "nineteen": 19}
@@ -4335,10 +4336,81 @@ def spoken_nav(text, ctx_refs=()):
     return None
 
 
+def _wnorm(t):
+    return re.findall(r"[a-z0-9']+", _accent_fix(t).lower().replace("\u2019", "'"))
+
+
+def _weq(a, b):
+    return a == b or (len(a) > 4 and len(b) > 4 and a[:4] == b[:4] and abs(len(a) - len(b)) <= 3)
+
+
+def _read_match(heard, target):
+    """How many of the first words of `target` were heard, in order, in `heard`? -> (matched, needed)."""
+    tw = _wnorm(target)[:8]
+    if len(tw) < 3:
+        return 0, 99
+    need = min(5, max(3, int(len(tw) * 0.7 + 0.5)))
+    got, j = 0, 0
+    for w in tw:
+        k = j
+        while k < len(heard) and not _weq(w, heard[k]):
+            k += 1
+        if k < len(heard):
+            got += 1
+            j = k + 1
+    return got, need
+
+
+def follow_reading(text):
+    """The minister reads the verse after the one on screen -> put that verse on screen (Settings: autoadv). Never raises."""
+    AUTO["w"].extend(_wnorm(text))
+    AUTO["n"] += len(_wnorm(text))
+    del AUTO["w"][:-80]
+    if SETTINGS.get("autoadv", "off") != "on" or not BIBLE.loaded:
+        return
+    now = time.time()
+    with LOCK:
+        if LIVE.get("mode") != "scripture" or not LIVE.get("book") or now - AUTO["t"] < 2.0:
+            return
+        fresh = max(0, AUTO["n"] - AUTO["mark"])
+        heard = AUTO["w"][-min(len(AUTO["w"]), fresh, 26):] if fresh else []
+        if len(heard) < 3:
+            return
+        b, c, v = LIVE["book"], LIVE["chapter"], LIVE["verse"]
+        cur = get_bible(_vid())
+        cands = []
+        if SETTINGS.get("view", "verse") == "verse" or not LIVE_PAGES:
+            try:
+                n1 = cur.nxt(b, c, v)
+                n2 = cur.nxt(*n1) if n1 else None
+            except KeyError:
+                n1 = n2 = None
+            for i, n in enumerate((n1, n2)):
+                if n:
+                    cands.append((n, i, _vtext(cur, *n)))
+        elif LIVE.get("page", 0) + 1 < len(LIVE_PAGES):
+            pg = LIVE_PAGES[LIVE["page"] + 1]
+            cands.append((LIVE["page"] + 1, 0, " ".join(x["t"] for x in pg[:2])))
+        for tgt, skip, vt in cands:
+            got, need = _read_match(heard, vt)
+            if got >= need + skip:
+                if isinstance(tgt, int):
+                    set_page(tgt)
+                else:
+                    show_cursor(*tgt)
+                AUTO["mark"] = AUTO["n"]
+                AUTO["t"] = now
+                return
+
+
 def heard_scan(text, prev=""):
     """Look at new words from the live microphone. Called after every transcribed piece; never raises."""
     if not BIBLE.loaded or not text:
         return
+    try:
+        follow_reading(text)
+    except Exception:                                                               # noqa: BLE001
+        pass
     mode_ref, mode_txt = SETTINGS.get("hear_ref", "auto"), SETTINGS.get("hear_txt", "ask")
     if mode_ref == "off" and mode_txt == "off":
         return
@@ -4429,6 +4501,9 @@ def api_heard_act(req):
 def api_heard_set(req):
     if req.get("hear_ref") in ("auto", "ask", "off"):
         SETTINGS["hear_ref"] = req["hear_ref"]
+    if req.get("autoadv") in ("on", "off"):
+        SETTINGS["autoadv"] = req["autoadv"]
+        AUTO["mark"] = AUTO["n"]
     if req.get("hear_txt") in ("ask", "off"):
         SETTINGS["hear_txt"] = req["hear_txt"]
     _write(SETTINGS_PATH, SETTINGS)
@@ -7810,7 +7885,7 @@ dialog::backdrop{background:rgba(6,7,9,.66);backdrop-filter:blur(2px)}
    <div id="ppRouteErr" class="msg hide" style="margin-top:6px;font-size:13px"></div>
    <div class="row hide" id="verRow" style="margin-top:8px"><span class="kbd">Bible version</span><select id="verSel" class="sel"></select><span class="kbd">Compare with</span><select id="cmpSel" class="sel"></select></div>
    <div class="navrow"><button class="btn big" id="prev">&#8249; Back</button><button class="btn big pri" id="next">Next verse &#8250;</button></div>
-   <div class="row"><button class="btn" id="clear">Clear</button><button class="btn" id="black">Black</button><button class="btn" id="resume">Show again</button><button class="btn" id="prevScr" title="Bring back the scripture that was on screen before this one">&#8630; Previous scripture</button>
+   <div class="row"><button class="btn" id="clear">Clear</button><button class="btn" id="black">Black</button><button class="btn" id="resume">Show again</button><button class="btn" id="follow" title="When the minister reads the next verse, move to it. Needs Listen to be on in the Sermon tab.">Follow reading: off</button><button class="btn" id="prevScr" title="Bring back the scripture that was on screen before this one">&#8630; Previous scripture</button>
     <span style="flex:1"></span><button class="btn sm" id="iprev" title="Previous queue item">&#8593; Item</button><button class="btn sm" id="inext" title="Next queue item">&#8595; Item</button>
     <button class="btn sm" id="smaller">A&minus;</button><button class="btn sm" id="bigger">A+</button></div>
    <details class="keys" id="hlD"><summary>Highlight words on the screen</summary><div class="kbd" style="margin:6px 0">Tap the words the minister is stressing. They light up on the Output. Tap again to remove.</div>
@@ -8787,6 +8862,7 @@ function drawHeard(S){
       bar.innerHTML=fresh.map(e=>'<div class="hr"><span class="grow">&#127911; The preacher said <b>'+esc(e.label)+'</b>, so it is now on the Output screen.</span><button class="btn sm" data-hid="'+e.id+'" data-ha="blank">Blank the screen</button><button class="btn sm" data-hid="'+e.id+'" data-ha="ok">OK</button></div>').join('')+
         ask.map(e=>'<div class="hr"><span class="grow">&#127911; '+(e.kind==='text'?'That sounded like':'Heard')+' <b>'+esc(e.label)+'</b>'+(e.text?' <q>'+hrQ(e.text)+'</q>':'')+'</span>'+hrBtns(e)+'</div>').join('');}}
   if(!$('#hrList'))return;const ae=document.activeElement&&document.activeElement.id;
+  {const fb=$('#follow');if(fb){const on=sk.autoadv==='on';fb.textContent='Follow reading: '+(on?'on':'off');fb.classList.toggle('live',on);}}
   if(ae!=='hrRef')$('#hrRef').value=sk.hear_ref||'auto';if(ae!=='hrTxt')$('#hrTxt').value=sk.hear_txt||'ask';
   const k2=JSON.stringify(hs.map(e=>[e.id,e.state]));if(k2===HRK)return;HRK=k2;
   const st={opened:'Opened on screen',shown:'Shown',queued:'In your queue',ignored:'Ignored',ask:'Waiting for you'};
@@ -8805,6 +8881,7 @@ function drawUpd(S){
   if(show&&!UPD_GONE)bar.innerHTML='<span class="grow">&#127381; <b>Sunday Control '+esc(u.ver)+'</b> is ready to download. You have '+esc(u.cur)+'.</span><button class="btn sm pri" id="updDl">Download update</button><button class="btn sm" id="updNotes">What&rsquo;s new</button><button class="btn sm" id="updLater">Later</button><a class="sk" id="updSkip">Skip this version</a>';
   const t=$('#updTxt');if(t){t.textContent=u.avail?('Version '+u.ver+' is available. You have '+u.cur+'.'+(u.skipped?' (You chose to skip it.)':'')):u.err==='offline'?('You have version '+u.cur+'. Could not reach the internet to check.'):u.err?('You have version '+u.cur+'. Could not read the latest version just now.'):u.ver?('You are up to date: version '+u.cur+'.'):('You have version '+u.cur+'.');$('#updAuto').checked=u.on!==false;}
 }
+$('#follow').onclick=()=>api('/api/heard/set',{autoadv:(ST&&ST.settings&&ST.settings.autoadv==='on')?'off':'on'});
 $('#hrRef').onchange=$('#hrTxt').onchange=()=>api('/api/heard/set',{hear_ref:$('#hrRef').value,hear_txt:$('#hrTxt').value});
 $$('#layScr button').forEach(b=>b.onclick=()=>api('/api/layout',{lay_scr:b.dataset.v}));$$('#laySly button').forEach(b=>b.onclick=()=>api('/api/layout',{lay_sly:b.dataset.v}));
 (function(){
