@@ -49,7 +49,7 @@ import urllib.parse
 import urllib.request
 from urllib.parse import parse_qs, quote, urlparse
 
-APP_VERSION = "1.5.0"
+APP_VERSION = "1.5.1"
 def _data_root():
     """Where the app keeps its files: %APPDATA% on Windows, Application Support on a Mac, ~/.config on Linux."""
     if os.environ.get("APPDATA"):
@@ -778,6 +778,7 @@ def media_cleanup():
 
 # ---- lower thirds: a name / title bar over the Output screen ------------------
 LT = {"on": False, "l1": "", "l2": "", "id": "", "n": 0}
+HL = {"key": "", "w": []}                                  # words the operator highlights in the verse on screen
 STAGEMSG = {"text": "", "n": 0}                       # a short message for the minister's stage screen
 LT_DEF = {"items": [], "style": "bar", "accent": "#6d5dfc", "pos": "left", "vpos": "bottom", "edge": 7, "size": 100, "hold": 8}
 
@@ -857,6 +858,18 @@ def api_lt_show(req):
             t = threading.Timer(hold, _lt_auto, args=(LT["n"],))
             t.daemon = True
             t.start()
+        bump()
+    return {"ok": True}
+
+
+def api_hl(req):
+    """Highlight words in the scripture on the Output screen (words are matched without case or punctuation)."""
+    ws = [re.sub(r"^\W+|\W+$", "", str(w).lower())[:40] for w in (req.get("words") or [])[:60]]
+    with LOCK:
+        if LIVE.get("mode") != "scripture":
+            HL.update(key="", w=[])
+        else:
+            HL.update(key=f"{LIVE.get('label')}|{LIVE.get('ver')}|{LIVE.get('page', 0)}", w=[w for w in dict.fromkeys(ws) if w])
         bump()
     return {"ok": True}
 
@@ -2437,7 +2450,7 @@ DISPLAY_KEY = _display_key()
 def snapshot(role):
     with LOCK:
         snap = {"v": VER[0], "now": time.time(), "live": dict(LIVE), "queue": list(QUEUE),
-                "camstat": dict(CAMSTAT), "qv": QV[0], "sv": SV[0], "timer": dict(TIMER), "runsheet": dict(RUNSHEET), "settings": dict(SETTINGS), "ffok": bool(ffmpeg_path()), "update": update_public(), "lt": dict(LT), "tk": dict(TK), "smsg": dict(STAGEMSG), "hist": [dict(x) for x in HIST[:1]], "heard": [dict(x) for x in HEARD[:12]], "recent": list(RECENT), "pp": pp_public(), "events": list(EVENTS),
+                "camstat": dict(CAMSTAT), "qv": QV[0], "sv": SV[0], "timer": dict(TIMER), "runsheet": dict(RUNSHEET), "settings": dict(SETTINGS), "ffok": bool(ffmpeg_path()), "update": update_public(), "lt": dict(LT), "tk": dict(TK), "smsg": dict(STAGEMSG), "hl": dict(HL), "hist": [dict(x) for x in HIST[:1]], "heard": [dict(x) for x in HEARD[:12]], "recent": list(RECENT), "pp": pp_public(), "events": list(EVENTS),
                 "bible": {"loaded": BIBLE.loaded, "name": BIBLE.abbr or BIBLE.name, "verses": BIBLE.count, "books": len(BIBLE.books),
                           "active": ACTIVE["id"], "compare": ACTIVE["compare"],
                           "versions": [{"id": x.id, "abbr": x.abbr, "name": x.name, "verses": x.count, "books": len(x.books)}
@@ -5513,7 +5526,7 @@ def api_restore_dismiss(req):
 MASTER_POST = {"/api/lookup": api_lookup, "/api/show": api_show, "/api/queue/add": api_queue_add,
                "/api/queue/edit": api_queue_edit, "/api/step": api_step, "/api/display": api_display,
                "/api/scale": api_scale, "/api/settings": api_settings, "/api/goto": api_goto, "/api/pp": api_pp, "/api/search": api_search,
-               "/api/board": api_board, "/api/bgvideo": api_bgvideo, "/api/update": api_update, "/api/layout": api_layout, "/api/lt/save": api_lt_save, "/api/lt/delete": api_lt_delete, "/api/lt/show": api_lt_show, "/api/lt/hide": api_lt_hide, "/api/stagemsg": api_stagemsg, "/api/deck/frommedia": api_deck_from_media, "/api/prevscr": api_prevscr, "/api/lt/style": api_lt_style, "/api/heard/act": api_heard_act, "/api/heard/set": api_heard_set, "/api/heard/try": api_heard_try, "/api/heard/clear": api_heard_clear, "/api/tk/save": api_tk_save, "/api/tk/delete": api_tk_delete, "/api/tk/show": api_tk_show, "/api/tk/hide": api_tk_hide, "/api/tk/style": api_tk_style, "/api/media/convert": api_media_convert, "/api/sermon/get": api_sermon_get, "/api/sermon/settings": api_sermon_settings, "/api/sermon/find": api_sermon_find, "/api/sermon/check": api_sermon_check, "/api/sermon/mic": api_sermon_mic, "/api/sermon/clear": api_sermon_clear, "/api/sermon/dismiss": api_sermon_dismiss, "/api/sermon/send": api_sermon_send, "/api/sermon/note": api_sermon_note, "/api/quote/add": api_quote_add, "/api/quote/list": api_quote_list, "/api/quote/edit": api_quote_edit, "/api/quote/show": api_quote_show, "/api/quote/ppclear": api_quote_ppclear, "/api/cam": api_cam, "/api/cam/report": api_cam_report, "/api/song/list": api_song_list, "/api/song/save": api_song_save, "/api/song/delete": api_song_delete, "/api/song/setlist": api_song_setlist, "/api/deck/list": api_deck_list, "/api/deck/save": api_deck_save, "/api/deck/delete": api_deck_delete, "/api/deck/show": api_deck_show, "/api/media/rename": api_media_rename, "/api/media/order": api_media_order, "/api/media/delete": api_media_delete, "/api/media/show": api_media_show, "/api/media/ctl": api_media_ctl, "/api/theme/save": api_theme_save, "/api/theme/delete": api_theme_delete, "/api/plan/clear": api_plan_clear, "/api/plan/preview": api_plan_preview, "/api/plan/apply": api_plan_apply, "/api/bible/set": api_bible_set, "/api/bible/remove": api_bible_remove, "/api/extract": api_extract, "/api/runsheet": api_runsheet,
+               "/api/board": api_board, "/api/bgvideo": api_bgvideo, "/api/update": api_update, "/api/layout": api_layout, "/api/lt/save": api_lt_save, "/api/lt/delete": api_lt_delete, "/api/lt/show": api_lt_show, "/api/lt/hide": api_lt_hide, "/api/stagemsg": api_stagemsg, "/api/hl": api_hl, "/api/deck/frommedia": api_deck_from_media, "/api/prevscr": api_prevscr, "/api/lt/style": api_lt_style, "/api/heard/act": api_heard_act, "/api/heard/set": api_heard_set, "/api/heard/try": api_heard_try, "/api/heard/clear": api_heard_clear, "/api/tk/save": api_tk_save, "/api/tk/delete": api_tk_delete, "/api/tk/show": api_tk_show, "/api/tk/hide": api_tk_hide, "/api/tk/style": api_tk_style, "/api/media/convert": api_media_convert, "/api/sermon/get": api_sermon_get, "/api/sermon/settings": api_sermon_settings, "/api/sermon/find": api_sermon_find, "/api/sermon/check": api_sermon_check, "/api/sermon/mic": api_sermon_mic, "/api/sermon/clear": api_sermon_clear, "/api/sermon/dismiss": api_sermon_dismiss, "/api/sermon/send": api_sermon_send, "/api/sermon/note": api_sermon_note, "/api/quote/add": api_quote_add, "/api/quote/list": api_quote_list, "/api/quote/edit": api_quote_edit, "/api/quote/show": api_quote_show, "/api/quote/ppclear": api_quote_ppclear, "/api/cam": api_cam, "/api/cam/report": api_cam_report, "/api/song/list": api_song_list, "/api/song/save": api_song_save, "/api/song/delete": api_song_delete, "/api/song/setlist": api_song_setlist, "/api/deck/list": api_deck_list, "/api/deck/save": api_deck_save, "/api/deck/delete": api_deck_delete, "/api/deck/show": api_deck_show, "/api/media/rename": api_media_rename, "/api/media/order": api_media_order, "/api/media/delete": api_media_delete, "/api/media/show": api_media_show, "/api/media/ctl": api_media_ctl, "/api/theme/save": api_theme_save, "/api/theme/delete": api_theme_delete, "/api/plan/clear": api_plan_clear, "/api/plan/preview": api_plan_preview, "/api/plan/apply": api_plan_apply, "/api/bible/set": api_bible_set, "/api/bible/remove": api_bible_remove, "/api/extract": api_extract, "/api/runsheet": api_runsheet,
                "/api/timer": api_timer, "/api/lan": api_lan,
                "/api/preflight": api_preflight, "/api/backup/export": api_backup_export, "/api/backup/import": api_backup_import, "/api/backup/list": api_backup_list,
                "/api/backup/restore": api_backup_restore, "/api/restore/do": api_restore_do, "/api/restore/dismiss": api_restore_dismiss}
@@ -6293,7 +6306,7 @@ body.black{background:#000!important}
 #box{flex:1;min-height:0;display:flex;align-items:center;justify-content:center;padding:5vmin 6vmin 1vmin}
 #txt{width:100%;line-height:1.25;font-weight:500}
 #txt sup{font-size:.55em;opacity:.7;margin-right:.15em;vertical-align:.45em}
-.vb{margin:0 0 .55em}.vt{font-size:.42em;letter-spacing:.12em;opacity:.65;font-weight:700;margin-bottom:.1em}
+.hl{color:var(--hlc,#ffd54a);font-weight:700;text-decoration:underline;text-decoration-thickness:.07em;text-underline-offset:.13em}.vb{margin:0 0 .55em}.vt{font-size:.42em;letter-spacing:.12em;opacity:.65;font-weight:700;margin-bottom:.1em}
 #ref{padding:1vmin 6vmin 4vmin;text-align:right;font-size:max(3.6vmin,18px);font-weight:700;opacity:.85}
 body.vbg #txt,body.vbg #ref{text-shadow:0 .25vmin 1.6vmin rgba(0,0,0,.8),0 0 .6vmin rgba(0,0,0,.6)}
 #bgv{position:fixed;inset:0;width:100%;height:100%;object-fit:cover;z-index:0;display:none;background:#000;pointer-events:none}
@@ -6388,10 +6401,14 @@ function bgSet(m,dim){const v=$('#bgv');if(!v)return;
   const k=m.id+'|'+m.ext+'|'+m.size;
   if(k!==BGKEY){BGKEY=k;v.onerror=()=>{const h=$('#hint');if(h){h.textContent='The background video cannot play here. Convert it in the Media tab.';h.style.opacity=1;setTimeout(()=>h.style.opacity=0,8000);}};v.src='/media/'+m.id+'?t='+T;}
   document.body.classList.add('vbg');v.style.display='block';v.muted=true;v.play().catch(()=>{});$('#dim').style.background='rgba(0,0,0,'+dim+')';}
+function hlNorm(w){return w.toLowerCase().replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu,'');}
+function hlKey(L){return L.label+'|'+L.ver+'|'+(L.page||0);}
+function hlHtml(t,S){const H=S.hl;if(!H||!H.w||!H.w.length||H.key!==hlKey(S.live))return esc(t);const set=new Set(H.w);
+  return t.split(/([\p{L}\p{N}'\u2019-]+)/u).map((x,i)=>i%2&&set.has(hlNorm(x))?'<span class="hl">'+esc(x)+'</span>':esc(x)).join('');}
 function render(S){
   const L=S.live,s=S.settings;ltSync(S);tkSync(S);if(LTONLY)return;
   const sk=Object.assign({},s,{media:(s.media||[]).map(m=>[m.id,m.kind,m.ext,m.size])});
-  const TKO=tkOf(S),tkcls=TKO.on?(TKO.c.pos==='top'?' tkt':' tkb'):'';const k=JSON.stringify([L,sk,innerWidth,innerHeight,tkcls,TKO.h]);if(k===key)return;key=k;camSync(L.cam);
+  const TKO=tkOf(S),tkcls=TKO.on?(TKO.c.pos==='top'?' tkt':' tkb'):'';const k=JSON.stringify([L,sk,innerWidth,innerHeight,tkcls,TKO.h,S.hl]);if(k===key)return;key=k;camSync(L.cam);
   LOWERNOW=(L.mode==='scripture'&&s.lay_scr==='lower')||(L.mode==='slide'&&!!L.slide&&!L.slide.media&&String(L.slide.deck||'').startsWith('song:')&&s.lay_sly==='lower');
   document.body.className=(L.mode==='black'?'black':'')+(CLEAR?' clear':'')+(LOWERNOW?' lower':'')+(LOWERNOW&&s.lw_pos==='top'?' lwtop':'')+tkcls;document.body.style.setProperty('--tkh',(TKO.h)+'vmin');document.body.style.setProperty('--lta',(s.lt&&s.lt.accent)||'#6d5dfc');document.body.style.setProperty('--lwe',(s.lw_edge==null?4:s.lw_edge)+'vmin');document.body.style.setProperty('--lwh',(s.lw_h||20)+'vh');document.body.style.setProperty('--lwo',s.lw_op==null?86:s.lw_op);
   TH=themeOf(s);applyTheme(TH,{root:document.body,dim:$('#dim'),box,txt,ref},'vmin',id=>'/media/'+id+'?t='+T);
@@ -6414,7 +6431,7 @@ function render(S){
     if(sl.text||!sl.head){const b=document.createElement('div');b.textContent=sl.text;txt.appendChild(b);}
     ref.textContent='';fit();return;}
   if(L.mode!=='scripture'){txt.innerHTML='';ref.textContent='';return;}
-  const fmt=a=>a.map(v=>(s.vnums&&a.length>1?'<sup>'+v.n+'</sup>':'')+esc(v.t)).join(' ');const cmp=L.text2&&L.text2.length;
+  const fmt=a=>a.map(v=>(s.vnums&&a.length>1?'<sup>'+v.n+'</sup>':'')+hlHtml(v.t,S)).join(' ');const cmp=L.text2&&L.text2.length;
   txt.innerHTML=cmp?('<div class="vb"><div class="vt">'+esc(L.ver)+'</div>'+fmt(L.text)+'</div><div class="vb"><div class="vt">'+esc(L.ver2)+'</div>'+fmt(L.text2)+'</div>'):fmt(L.text);
   ref.textContent=L.label+(cmp?'  \u00b7 '+L.ver+' / '+L.ver2:((S.bible.versions||[]).length>1&&s.show_version!==false&&L.ver?'  \u00b7 '+L.ver:''));
   fit();
@@ -6862,7 +6879,7 @@ button{font:inherit;color:inherit;cursor:pointer}
 .qi.on .n{background:var(--live);color:#fff}.qi .lab{flex:1;min-width:0}.qi .lab small{color:var(--mut);margin-left:6px}
 .qi .tools{display:none;gap:4px}.qi:hover .tools{display:flex}
 .empty{color:var(--mut);padding:8px 2px;font-size:13px}
-.chips2{display:flex;gap:6px;flex-wrap:wrap}.chip2{padding:5px 11px;border-radius:999px;background:var(--panel2);border:1px solid var(--line);font-size:13px;cursor:pointer}.chip2:hover{border-color:var(--acc2)}
+.hlw{cursor:pointer;padding:1px 3px;border-radius:5px}.hlw:hover{background:rgba(255,255,255,.14)}.hlw.on{background:#ffd54a;color:#1a1204;font-weight:700}.chips2{display:flex;gap:6px;flex-wrap:wrap}.chip2{padding:5px 11px;border-radius:999px;background:var(--panel2);border:1px solid var(--line);font-size:13px;cursor:pointer}.chip2:hover{border-color:var(--acc2)}
 .screen{position:relative;width:100%;padding-top:56.25%;background:#000;border-radius:12px;overflow:hidden;border:1px solid var(--line)}
 .screen iframe{position:absolute;inset:0;width:100%;height:100%;border:0;pointer-events:none}
 .badge{position:absolute;left:10px;top:10px;z-index:2;display:flex;align-items:center;gap:7px;padding:3px 10px;border-radius:999px;background:rgba(0,0,0,.62);color:#fff;font-size:11.5px;font-weight:700;letter-spacing:.8px}
@@ -7346,6 +7363,8 @@ dialog::backdrop{background:rgba(6,7,9,.66);backdrop-filter:blur(2px)}
    <div class="row"><button class="btn" id="clear">Clear</button><button class="btn" id="black">Black</button><button class="btn" id="resume">Show again</button><button class="btn" id="prevScr" title="Bring back the scripture that was on screen before this one">&#8630; Previous scripture</button>
     <span style="flex:1"></span><button class="btn sm" id="iprev" title="Previous queue item">&#8593; Item</button><button class="btn sm" id="inext" title="Next queue item">&#8595; Item</button>
     <button class="btn sm" id="smaller">A&minus;</button><button class="btn sm" id="bigger">A+</button></div>
+   <details class="keys" id="hlD"><summary>Highlight words on the screen</summary><div class="kbd" style="margin:6px 0">Tap the words the minister is stressing. They light up on the Output. Tap again to remove.</div>
+    <div id="hlWords" style="line-height:2;font-size:15px"></div><div class="row" style="margin-top:6px"><button class="btn sm" id="hlClr">Clear highlights</button></div></details>
    <details class="keys"><summary>Keyboard shortcuts</summary><div class="kbd"><kbd>&rarr;</kbd> / <kbd>Space</kbd> / <kbd>PgDn</kbd> next verse &nbsp; <kbd>&larr;</kbd> / <kbd>PgUp</kbd> back &nbsp; <kbd>&darr;</kbd> <kbd>&uarr;</kbd> next / previous queue item &nbsp; <kbd>C</kbd> clear &nbsp; <kbd>B</kbd> black &nbsp; <kbd>/</kbd> search</div></details></div></section></aside></div>
 
 <dialog id="pland" style="max-width:920px"><div class="row" style="justify-content:space-between"><h2 style="margin:0">Set up this service</h2><button class="btn sm" id="planClose">Close</button></div>
@@ -7413,6 +7432,9 @@ $('#q').onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();doShow(e.ctrlKey||e
 /* ---------- screen controls ---------- */
 const step=w=>api('/api/step',{what:w}).then(r=>{if(!r.ok)say(r.error);});
 $('#next').onclick=()=>step('next');$('#prev').onclick=()=>step('prev');$('#inext').onclick=()=>step('item+');$('#iprev').onclick=()=>step('item-');
+var HLSIG='';function hlNorm(w){return w.toLowerCase().replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu,'');}
+$('#hlWords').onclick=e=>{const sp=e.target.closest('.hlw');if(!sp||!sp.dataset.w)return;const a=new Set($('#hlWords')._act||[]);const w=sp.dataset.w;if(a.has(w))a.delete(w);else a.add(w);api('/api/hl',{words:[...a]});};
+$('#hlClr').onclick=()=>api('/api/hl',{words:[]});
 $('#prevScr').onclick=()=>api('/api/prevscr',{}).then(r=>{if(r&&!r.ok&&typeof toast==='function')toast(r.error);});$('#clear').onclick=()=>api('/api/display',{mode:'blank'});$('#black').onclick=()=>api('/api/display',{mode:'black'});$('#resume').onclick=()=>api('/api/display',{mode:'resume'});
 $('#bigger').onclick=()=>api('/api/scale',{delta:.1});$('#smaller').onclick=()=>api('/api/scale',{delta:-.1});
 $('#vOne').onclick=()=>api('/api/settings',{view:'verse'});$('#vMany').onclick=()=>api('/api/settings',{view:'group'});
@@ -8408,6 +8430,10 @@ function render(S){
   $$('#queue [data-d]').forEach(b=>b.onclick=e=>{e.stopPropagation();api('/api/queue/edit',{cmd:'down',id:+b.dataset.d});});
   $$('#queue [data-r]').forEach(b=>b.onclick=e=>{e.stopPropagation();api('/api/queue/edit',{cmd:'remove',id:+b.dataset.r});});
   {const b=$('#prevScr'),h=(S.hist||[])[0];if(b){b.disabled=!h;b.title=h?('Bring back '+h.label):'No earlier scripture yet';}}
+  {const L=S.live,box=$('#hlWords');if(box){const ok=L.mode==='scripture'&&L.text&&L.text.length;$('#hlD').style.display=ok?'':'none';
+    if(ok){const key=L.label+'|'+L.ver+'|'+(L.page||0),act=(S.hl&&S.hl.key===key)?S.hl.w:[],txt=L.text.map(v=>v.t).join(' '),sig=key+'|'+act.join(',')+'|'+txt.length;
+      if(sig!==HLSIG){HLSIG=sig;const set=new Set(act);box.innerHTML=txt.split(/(\s+)/).map(t=>/^\s*$/.test(t)?t:'<span class="hlw'+(set.has(hlNorm(t))?' on':'')+'" data-w="'+esc(hlNorm(t))+'">'+esc(t)+'</span>').join('');
+        box._act=act;}}}}
   $('#recent').innerHTML=S.recent.map(r=>`<span class="chip2" data-q="${esc(r.q)}">${esc(r.label)}</span>`).join('');
   $('#rempty').classList.toggle('hide',S.recent.length>0);
   $$('#recent .chip2').forEach(c=>c.onclick=()=>api('/api/show',{q:c.dataset.q}));
