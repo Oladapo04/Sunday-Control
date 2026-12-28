@@ -49,7 +49,7 @@ import urllib.parse
 import urllib.request
 from urllib.parse import parse_qs, quote, urlparse
 
-APP_VERSION = "1.5.5"
+APP_VERSION = "1.5.6"
 def _data_root():
     """Where the app keeps its files: %APPDATA% on Windows, Application Support on a Mac, ~/.config on Linux."""
     if os.environ.get("APPDATA"):
@@ -6961,7 +6961,7 @@ function render(S){
   LOWERNOW=(L.mode==='scripture'&&s.lay_scr==='lower')||(L.mode==='slide'&&!!L.slide&&!L.slide.media&&String(L.slide.deck||'').startsWith('song:')&&s.lay_sly==='lower');
   document.body.className=(L.mode==='black'?'black':'')+(CLEAR?' clear':'')+(LOWERNOW?' lower':'')+(LOWERNOW&&s.lw_pos==='top'?' lwtop':'')+(LOWERNOW&&s.lw_ref_pos==='above'?' refup':'')+tkcls;document.body.style.setProperty('--tkh',(TKO.h)+'vmin');document.body.style.setProperty('--lta',(s.lt&&s.lt.accent)||'#6d5dfc');document.body.style.setProperty('--lwe',(s.lw_edge==null?4:s.lw_edge)+'vmin');document.body.style.setProperty('--lwh',(s.lw_h||20)+'vh');document.body.style.setProperty('--lwo',s.lw_op==null?86:s.lw_op);
   TH=themeOf(s);applyTheme(TH,{root:document.body,dim:$('#dim'),box,txt,ref},'vmin',id=>'/media/'+id+'?t='+T);
-  if(LOWERNOW){ref.style.textAlign=s.lw_ref_align||'right';ref.style.order=s.lw_ref_pos==='above'?-1:0;ref.style.padding='';}   /* the lower third has its own reference settings; the theme's are for the full screen */
+  if(LOWERNOW){document.body.style.background=CLEAR?'transparent':'#000';$('#dim').style.background='transparent';ref.style.textAlign=s.lw_ref_align||'right';ref.style.order=s.lw_ref_pos==='above'?-1:0;ref.style.padding='';}   /* the lower third has its own reference settings; the theme's are for the full screen */
   {const BV=s.bgvideo||{},byId=id=>(s.media||[]).find(m=>m.id===id&&m.kind==='video');let vm=null,dm=TH.dim!=null?TH.dim:0.35;
    if(L.mode==='slide'&&L.slide&&!L.slide.media){const sl0=L.slide;
      if(sl0.bg&&sl0.bg.startsWith('media:'))vm=byId(sl0.bg.slice(6))||null;
