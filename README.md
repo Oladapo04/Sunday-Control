@@ -68,9 +68,9 @@ In the live panel on the right, **Scripture shows as** and **Lyrics show as** ea
 
 ## Using it in OBS (livestream)
 
-Open **Settings → Streaming**. In OBS add a **Browser** source, paste one of the three addresses and set the size to 1920 x 1080: the whole Output screen, the words only (see-through, to lay over your camera), or the lower thirds only (see-through). The addresses never change between Sundays, and they can only look at the screen, not control the app. OBS has to be on the same PC. Videos behind the words play in OBS once they have been converted by the app.
+Open **Settings → Streaming**. In OBS add **one** *Browser* source, paste the address and set the size to 1920 x 1080. That single address follows what you choose in the app: full-screen scripture, lyrics and slides show with the theme background; a lower third shows only the bar over your camera; names and titles appear on top; and when nothing is on screen (or Black is pressed) it is see-through. The address never changes between Sundays, and it can only look at the screen, not control the app. OBS has to be on the same PC. Videos behind the words play in OBS once they have been converted by the app.
 
-To show a name on screen, open the **Lower thirds** tab, type a name and title and press **Show now**, or **Save to the list** and press **Show** next to it later. For a livestream, copy the address at the bottom of that tab into an OBS *Browser source*; it is see-through and shows only the lower third.
+To show a name on screen, open the **Lower thirds** tab, type a name and title and press **Show now**, or **Save to the list** and press **Show** next to it later. For a livestream, use the same single OBS address as above; names appear on it as a see-through lower third.
 
 ## Sermon transcription (offline)
 

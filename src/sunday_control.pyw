@@ -49,7 +49,7 @@ import urllib.parse
 import urllib.request
 from urllib.parse import parse_qs, quote, urlparse
 
-APP_VERSION = "1.5.6"
+APP_VERSION = "1.5.7"
 def _data_root():
     """Where the app keeps its files: %APPDATA% on Windows, Application Support on a Mac, ~/.config on Linux."""
     if os.environ.get("APPDATA"):
@@ -6865,6 +6865,7 @@ body.clear{background:transparent!important}body.clear #bgv,body.clear #dim{disp
 #tk.on{display:flex}#tk.b{bottom:0}#tk.t{top:0}#tk span{display:inline-block;will-change:transform;font-size:calc(var(--tkh,7vmin)*.5);line-height:1}
 body.tkb,body.tkt{box-sizing:border-box}body.tkb{padding-bottom:var(--tkh)}body.tkt{padding-top:var(--tkh)}
 body.tkb #lt.ltroot:not(.top){bottom:calc(var(--lte,7vmin) + var(--tkh))}body.tkt #lt.ltroot.top{top:calc(var(--lte,7vmin) + var(--tkh))}
+body.lower:not(.lwtop) #lt.ltroot:not(.top){bottom:calc(var(--lwe,4vmin) + var(--lwh,20vh) + 2vmin + var(--tkh))}body.lower.lwtop #lt.ltroot.top{top:calc(var(--lwe,4vmin) + var(--lwh,20vh) + 2vmin + var(--tkh))}   /* a name caption waits above (or below) a scripture bar instead of covering it */
 body.ltonly{background:transparent!important}body.ltonly #box,body.ltonly #ref,body.ltonly #bgv,body.ltonly #dim,body.ltonly #med,body.ltonly #cam,body.ltonly #hint{display:none!important}
 #hint{position:fixed;z-index:9;left:50%;bottom:4vh;transform:translateX(-50%);background:rgba(0,0,0,.7);color:#fff;padding:8px 16px;border-radius:8px;font:16px system-ui;transition:opacity .6s}
 </style></head><body>
@@ -6959,9 +6960,10 @@ function render(S){
   const sk=Object.assign({},s,{media:(s.media||[]).map(m=>[m.id,m.kind,m.ext,m.size])});
   const TKO=tkOf(S),tkcls=TKO.on?(TKO.c.pos==='top'?' tkt':' tkb'):'';const k=JSON.stringify([L,sk,innerWidth,innerHeight,tkcls,TKO.h,S.hl]);if(k===key)return;key=k;camSync(L.cam);{const h=$('#pph');if(h)h.style.display='none';}
   LOWERNOW=(L.mode==='scripture'&&s.lay_scr==='lower')||(L.mode==='slide'&&!!L.slide&&!L.slide.media&&String(L.slide.deck||'').startsWith('song:')&&s.lay_sly==='lower');
-  document.body.className=(L.mode==='black'?'black':'')+(CLEAR?' clear':'')+(LOWERNOW?' lower':'')+(LOWERNOW&&s.lw_pos==='top'?' lwtop':'')+(LOWERNOW&&s.lw_ref_pos==='above'?' refup':'')+tkcls;document.body.style.setProperty('--tkh',(TKO.h)+'vmin');document.body.style.setProperty('--lta',(s.lt&&s.lt.accent)||'#6d5dfc');document.body.style.setProperty('--lwe',(s.lw_edge==null?4:s.lw_edge)+'vmin');document.body.style.setProperty('--lwh',(s.lw_h||20)+'vh');document.body.style.setProperty('--lwo',s.lw_op==null?86:s.lw_op);
+  const CLRNOW=CLEAR||(OBS&&(L.mode==='blank'||L.mode==='black'||LOWERNOW));   /* one OBS address: see-through when nothing is on, or for a lower third; the theme background only for full-screen content */
+  document.body.className=(L.mode==='black'?'black':'')+(CLRNOW?' clear':'')+(LOWERNOW?' lower':'')+(LOWERNOW&&s.lw_pos==='top'?' lwtop':'')+(LOWERNOW&&s.lw_ref_pos==='above'?' refup':'')+tkcls;document.body.style.setProperty('--tkh',(TKO.h)+'vmin');document.body.style.setProperty('--lta',(s.lt&&s.lt.accent)||'#6d5dfc');document.body.style.setProperty('--lwe',(s.lw_edge==null?4:s.lw_edge)+'vmin');document.body.style.setProperty('--lwh',(s.lw_h||20)+'vh');document.body.style.setProperty('--lwo',s.lw_op==null?86:s.lw_op);
   TH=themeOf(s);applyTheme(TH,{root:document.body,dim:$('#dim'),box,txt,ref},'vmin',id=>'/media/'+id+'?t='+T);
-  if(LOWERNOW){document.body.style.background=CLEAR?'transparent':'#000';$('#dim').style.background='transparent';ref.style.textAlign=s.lw_ref_align||'right';ref.style.order=s.lw_ref_pos==='above'?-1:0;ref.style.padding='';}   /* the lower third has its own reference settings; the theme's are for the full screen */
+  if(LOWERNOW){document.body.style.background=CLRNOW?'transparent':'#000';$('#dim').style.background='transparent';ref.style.textAlign=s.lw_ref_align||'right';ref.style.order=s.lw_ref_pos==='above'?-1:0;ref.style.padding='';}   /* the lower third has its own reference settings; the theme's are for the full screen */
   {const BV=s.bgvideo||{},byId=id=>(s.media||[]).find(m=>m.id===id&&m.kind==='video');let vm=null,dm=TH.dim!=null?TH.dim:0.35;
    if(L.mode==='slide'&&L.slide&&!L.slide.media){const sl0=L.slide;
      if(sl0.bg&&sl0.bg.startsWith('media:'))vm=byId(sl0.bg.slice(6))||null;
@@ -7693,13 +7695,12 @@ dialog::backdrop{background:rgba(6,7,9,.66);backdrop-filter:blur(2px)}
   <div class="row" style="margin-top:6px;align-items:center"><button class="btn sm" id="updNow">Check now</button><label class="l" style="color:var(--ink);margin:0 0 0 8px"><input type="checkbox" id="updAuto"> Tell me when a new version is out</label></div></div>
  </div><div id="set-str" class="hide">
  <h2 style="margin-top:0">Streaming</h2>
- <p class="kbd" style="margin:0 0 4px">Send Sunday Control to OBS or any other streaming software that can show a web page. Choose the address that matches what you want on your livestream.</p>
+ <p class="kbd" style="margin:0 0 4px">Send Sunday Control to OBS or any other streaming software that can show a web page. One address does it all.</p>
  
-  <div class="kbd">In OBS: <b>Sources &rarr; + &rarr; Browser</b>, paste one of these addresses, and set Width <b>1920</b> and Height <b>1080</b>. The addresses never change, and they can only look at the screen, not control anything. OBS must be on this same PC.</div>
-  <label class="l">The whole Output screen (words and background)</label><div class="row"><input type="text" id="obsU1" class="lyrform-in" style="flex:1;min-width:0" readonly><button class="btn sm obscp" data-i="obsU1">Copy</button></div>
-  <label class="l">Words only, see-through (to lay over your camera)</label><div class="row"><input type="text" id="obsU2" class="lyrform-in" style="flex:1;min-width:0" readonly><button class="btn sm obscp" data-i="obsU2">Copy</button></div>
-  <label class="l">Lower thirds only, see-through</label><div class="row"><input type="text" id="obsU3" class="lyrform-in" style="flex:1;min-width:0" readonly><button class="btn sm obscp" data-i="obsU3">Copy</button></div><div class="kbd" id="obsMsg"></div>
- <p class="kbd" style="margin-top:10px">Tip: to put scripture or lyrics over your camera as a lower third, use the <b>words only</b> address and set <i>Scripture shows as</i> or <i>Lyrics show as</i> to <b>Lower third</b> in the live panel.</p>
+  <div class="kbd">In OBS: <b>Sources &rarr; + &rarr; Browser</b>, paste this address, and set Width <b>1920</b> and Height <b>1080</b>. Use <b>one</b> source only. The address never changes, and it can only look at the screen, not control anything. OBS must be on this same PC.</div>
+  <label class="l">Your OBS address (everything in one)</label><div class="row"><input type="text" id="obsU1" class="lyrform-in" style="flex:1;min-width:0" readonly><button class="btn sm obscp" data-i="obsU1">Copy</button></div>
+  <div class="kbd" style="margin-top:8px">It does whatever you choose in the app:<br>&bull; <b>Full screen</b> scripture, lyrics and slides show with the theme background.<br>&bull; <b>Lower third</b> shows only the bar, see-through, so your camera stays visible.<br>&bull; <b>Names and titles</b> (lower thirds) appear on top, with no extra address.<br>&bull; When nothing is on screen, or you press Black, the picture is see-through.</div><div class="kbd" id="obsMsg"></div>
+ 
  </div><div id="set-bib" class="hide">
  <h2 style="margin-top:0">Bible versions</h2><div class="plist" id="s-versions"></div>
  <div class="row" style="margin-top:8px"><input type="text" id="addAbbr" placeholder="Short name for a new version, e.g. NKJV" style="width:260px;padding:8px 10px;border-radius:9px;background:var(--panel2);color:var(--ink);border:1px solid var(--line)"><input type="file" id="bibfile2" style="flex:1"></div><div id="bibmsg2" class="kbd" style="margin-top:4px"></div>
@@ -7768,7 +7769,7 @@ dialog::backdrop{background:rgba(6,7,9,.66);backdrop-filter:blur(2px)}
    <div><label class="l">Bar colour</label><input type="color" id="tkBg" style="width:100%;height:36px;border-radius:9px;border:1px solid var(--line);background:var(--panel2)"></div></div>
    <label class="l">How solid the bar is: <span id="tkOpV">90</span>%</label><input type="range" id="tkOp" min="0" max="100" step="2" value="90">
    <h2 style="margin:14px 0 6px;font-size:13px;color:var(--mut)">For your livestream</h2>
-   <p class="kbd">In OBS (or similar), add a <b>Browser source</b> with this address. It is see-through and shows only the lower third, so it sits over your camera picture.</p>
+   <p class="kbd">In OBS (or similar), add a <b>Browser source</b> with this address. This is the same single address as in Settings &rarr; Streaming. Names appear on it as a see-through lower third over your camera.</p>
    <div class="row"><input type="text" id="ltUrl" class="lyrform-in" style="flex:1;min-width:0" readonly><button class="btn sm" id="ltCopy">Copy</button></div>
 
 </div><div id="set-thm" class="hide">
@@ -8878,7 +8879,7 @@ function tkRender(){
 }
 function ltRender(){lwSync();tkRender();
   if(!$('#ltList'))return;const c=ltCfg(),lt=(ST&&ST.lt)||{};
-  if(ST&&ST.dkey){const o=location.origin+'/output?obs=1&t='+ST.dkey;$('#ltUrl').value=location.origin+'/output?lt=only&t='+ST.dkey;$('#obsU1').value=o;$('#obsU2').value=o+'&clear=1';$('#obsU3').value=$('#ltUrl').value;}
+  if(ST&&ST.dkey){const o=location.origin+'/output?obs=1&t='+ST.dkey;$('#ltUrl').value=o;$('#obsU1').value=o;}
   $('#mainTabs>[data-v="lt"]').classList.toggle('rec',!!lt.on||!!((ST&&ST.tk)||{}).on);
   $('#ltStat').classList.toggle('on',!!lt.on);$('#ltHide').classList.toggle('hide',!lt.on);
   $('#ltStatT').innerHTML=lt.on?('<b>On the screen:</b> '+esc(lt.l1)+(lt.l2?' &middot; '+esc(lt.l2):'')):'Nothing on the screen.';
