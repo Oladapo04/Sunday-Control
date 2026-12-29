@@ -49,7 +49,7 @@ import urllib.parse
 import urllib.request
 from urllib.parse import parse_qs, quote, urlparse
 
-APP_VERSION = "1.5.9.1"
+APP_VERSION = "1.6.0"
 def _data_root():
     """Where the app keeps its files: %APPDATA% on Windows, Application Support on a Mac, ~/.config on Linux."""
     if os.environ.get("APPDATA"):
@@ -6468,7 +6468,7 @@ def run_qt(url):
     if "--webview2" in sys.argv:
         return False
     flags = "--autoplay-policy=no-user-gesture-required"
-    if "--safe-graphics" in sys.argv:                                       # for PCs where the window comes up blank or glitchy
+    if "--safe-graphics" in sys.argv or os.path.exists(os.path.join(APP_DIR, "safe_graphics.flag")):                                       # for PCs where the window comes up blank or glitchy
         flags += " --disable-gpu"
     os.environ.setdefault("QTWEBENGINE_CHROMIUM_FLAGS", flags)
     try:
@@ -6614,6 +6614,32 @@ def run_qt(url):
             view.setPage(page)
             page.owner_win = w
             settings_on(page)
+            crashes, fails = [], [0]
+
+            def on_stopped(status, code, v=view):                            # the web engine behind the window died: the window goes blank, so bring it back
+                now = time.time()
+                crashes[:] = [t for t in crashes if now - t < 180] + [now]
+                _log_error("The window's web engine stopped (status %s, code %s). Restarting the page." % (status, code))
+                if len(crashes) >= 2:                                        # twice in a few minutes: graphics driver trouble, so next start uses safe graphics
+                    with contextlib.suppress(Exception):
+                        os.makedirs(APP_DIR, exist_ok=True)
+                        with open(os.path.join(APP_DIR, "safe_graphics.flag"), "w") as f:
+                            f.write("1")
+                if len(crashes) <= 4:
+                    QTimer.singleShot(700, v.reload)
+
+            def on_loaded(ok, v=view, tgt=target):                           # the page did not load (for example the server was still starting)
+                if ok:
+                    fails[0] = 0
+                    return
+                fails[0] += 1
+                _log_error("The page did not load (try %d)." % fails[0])
+                if tgt and fails[0] <= 6:
+                    QTimer.singleShot(1500, lambda: v.load(QUrl(tgt)))
+            with contextlib.suppress(Exception):
+                page.renderProcessTerminated.connect(on_stopped)
+            with contextlib.suppress(Exception):
+                page.loadFinished.connect(on_loaded)
             w.setCentralWidget(view)
             w.setStyleSheet("QMainWindow{background:#0b0d14}")        # only the window itself: a bare rule would turn every pop-up dark-on-dark
             w.resize(1500, 920) if not popup else w.resize(1100, 640)
@@ -7146,31 +7172,45 @@ startPoll(()=>draw());setInterval(draw,250);
 </script></body></html>"""
 
 PAGE_REMOTE = r"""<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Remote</title><style>
-body{margin:0;background:#12151c;color:#fff;font:17px/1.4 system-ui,Segoe UI,Arial,sans-serif;padding:12px}
-input{width:100%;padding:14px;border-radius:12px;border:1px solid #3a4152;background:#1b2030;color:#fff;font-size:18px;box-sizing:border-box}
-button{font:inherit;padding:16px 10px;border-radius:12px;border:0;background:#2a3147;color:#fff;font-weight:600}
-button.p{background:#6d4bb5}button.big{font-size:20px;padding:22px 10px}
-.g{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:10px 0}.g3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px;margin:10px 0}
-#now{background:#1b2030;border-radius:12px;padding:12px;margin:10px 0;min-height:64px}
-#now b{display:block;font-size:20px}small{color:#9aa3b2}
-.q{display:flex;gap:8px;align-items:center;background:#1b2030;border-radius:12px;padding:10px 12px;margin:6px 0}
-.q span{flex:1}.q button{padding:8px 12px}
-#msg{color:#ff8f86;min-height:22px}#tm{background:#1b2030;border-radius:12px;padding:12px;margin:10px 0;text-align:center}
-#tm .c{font-size:44px;font-weight:800;font-variant-numeric:tabular-nums}
+<title>Remote</title><meta name="color-scheme" content="light dark"><style>
+:root{--bg:#f2f3f7;--card:#fff;--card2:#f1f2f6;--line:#e1e4ec;--ink:#151822;--mut:#667086;--acc:#5a44e3;--acc2:#6e5af0;--live:#e5233b;--err:#c93b3b;--ok:#13845a;--warn:#9a6700}
+@media(prefers-color-scheme:dark){:root{--bg:#0b0c10;--card:#14161c;--card2:#1b1e26;--line:#262a35;--ink:#eef0f5;--mut:#98a0b3;--acc:#8a79ff;--acc2:#a99cff;--live:#ff4258;--err:#ff8f86;--ok:#5fd09a;--warn:#f0c35a}}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.4 "Segoe UI",system-ui,-apple-system,Arial,sans-serif;padding:12px max(12px,env(safe-area-inset-right)) 28px max(12px,env(safe-area-inset-left));max-width:560px;margin-inline:auto}
+input,select{width:100%;padding:14px 16px;border-radius:14px;border:1px solid var(--line);background:var(--card);color:var(--ink);font:inherit;font-size:17px}
+input:focus,select:focus{outline:2px solid var(--acc);outline-offset:1px}
+button{font:inherit;font-weight:600;min-height:52px;padding:12px 10px;border-radius:14px;border:1px solid var(--line);background:var(--card);color:var(--ink);cursor:pointer;transition:transform .08s,background .12s}
+button:active{transform:scale(.97);background:var(--card2)}
+button.p{background:var(--acc);border-color:var(--acc);color:#fff;box-shadow:0 6px 16px color-mix(in srgb,var(--acc) 30%,transparent)}
+button.big{font-size:19px;min-height:64px}
+button.live{background:var(--live);border-color:var(--live);color:#fff}
+.g{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:10px 0}.g3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px;margin:10px 0}.g>:only-child{grid-column:1/-1}.g>span:empty{display:none}
+.card{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:14px;margin:12px 0;box-shadow:0 1px 2px rgba(0,0,0,.05)}
+#now{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:14px 16px;margin:0 0 12px;min-height:72px;box-shadow:0 1px 2px rgba(0,0,0,.05)}
+#now b{display:block;font-size:21px;font-weight:650;margin:2px 0}small{color:var(--mut)}
+.q{display:flex;gap:8px;align-items:center;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:8px 8px 8px 14px;margin:6px 0}
+.q span{flex:1;min-width:0}.q button{min-height:42px;padding:8px 14px}
+#msg{color:var(--err);min-height:22px;font-size:14px}
+#tm{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:14px;margin:12px 0;text-align:center}
+#tm .c{font-size:46px;font-weight:750;font-variant-numeric:tabular-nums;letter-spacing:-1px}
+details.card>summary{cursor:pointer;font-weight:650;list-style:none;display:flex;align-items:center;justify-content:space-between;min-height:30px}
+details.card>summary::-webkit-details-marker{display:none}details.card>summary::after{content:"";width:8px;height:8px;border-right:2px solid var(--mut);border-bottom:2px solid var(--mut);transform:rotate(45deg);transition:transform .15s}details[open].card>summary::after{transform:rotate(-135deg)}
+details.card[open]>summary{margin-bottom:6px}
+button.big{white-space:nowrap;font-size:17px}h3{margin:18px 4px 6px;font-size:12.5px;font-weight:650;color:var(--mut);letter-spacing:.3px}
 </style></head><body>
-<input id="q" placeholder="Type a scripture, e.g. heb 11:6" autocapitalize="none" autocomplete="off">
-<select id="rver" style="display:none;width:100%;margin:8px 0;padding:12px;border-radius:12px;background:#1b2030;color:#fff;border:1px solid #3a4152;font-size:16px"></select>
+<div id="now"><small>On screen</small><b id="nl">Nothing</b><small id="np"></small></div>
+<input id="q" placeholder="Type a scripture, e.g. heb 11:6" autocapitalize="none" autocomplete="off" enterkeyhint="go">
+<select id="rver" style="display:none;margin:8px 0"></select>
 <div id="sres"></div>
 <div class="g"><button class="p big" id="show">Show</button><button id="add">Add to queue</button></div><div id="msg"></div>
-<div id="now"><small>On screen</small><b id="nl">Nothing</b><small id="np"></small></div>
-<div class="g"><button class="big" id="prev">&laquo; Back</button><button class="p big" id="next">Next verse &raquo;</button></div>
+<div class="g nv"><button class="big" id="prev">&laquo; Previous verse</button><button class="p big" id="next">Next verse &raquo;</button></div>
 <div class="g"><button id="iprev">&uarr; Previous item</button><button id="inext">Next item &darr;</button></div>
-<div class="g3"><button id="clear" title="Clear the words. The background stays.">Clear</button><button id="black">Black</button><button id="resume">Show again</button></div><div class="g"><button id="clearMore">Clear more &#9662;</button><span></span></div>
-<div class="g"><button id="prevScr">&#8630; Previous scripture</button><span></span></div>
+<h3>Screen</h3>
+<div class="g3"><button id="clear" title="Clear the words. The background stays.">Clear</button><button id="black">Black</button><button id="resume">Show again</button></div><div class="g"><button id="clearMore">Clear more &#9662;</button><button id="prevScr">&#8630; Previous scripture</button></div>
+<details class="card"><summary>ProPresenter and stage</summary>
 <div class="g3"><button id="ppprev">PP &laquo; Slide</button><button class="p" id="ppnext">PP Slide &raquo;</button><button id="ppclr">PP Clear</button></div>
-<div class="g3"><button id="sg1">Stage: 5 min</button><button id="sg2">Stage: 1 min</button><button id="sg3">Stage: Wrap up</button></div>
-<div class="g"><button id="sgh">Hide stage message</button><span></span></div>
+<div class="g3"><button id="sg1">5 min left</button><button id="sg2">1 min left</button><button id="sg3">Wrap up</button></div>
+<div class="g"><button id="sgh">Hide stage message</button></div></details>
 <div id="tm"><small id="tt">Timer</small><div class="c" id="tc"></div><small id="ts"></small>
 <div class="g" style="margin-bottom:0"><button id="tnext">Next item</button><button id="tex">+1 min</button></div></div>
 <div id="queue"></div>
@@ -7585,7 +7625,7 @@ button{font:inherit;color:inherit;cursor:pointer}
 #thTxtL{position:relative;z-index:1;color:#fff;font-size:34cqh;text-align:center;padding:0 3cqw;line-height:1.2}
 .thprops{display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px 10px;margin-top:8px}.thprops .wide{grid-column:1/-1}.thprops .w2{grid-column:span 2}
 .thprops label.l{display:block;margin:0 0 2px}.thprops input[type=number],.thprops input[type=text],.thprops select,.thprops textarea{width:100%;box-sizing:border-box}.thprops input[type=color]{width:100%;height:30px;padding:0;border:1px solid var(--line);border-radius:8px;background:transparent}.thprops input[type=range]{width:100%}
-.pvrow{display:flex;gap:8px;align-items:flex-start}.pvrow .scrwrap{flex:1 1 0;min-width:0;width:auto}.icbar{display:flex;flex-direction:column;gap:4px;align-items:center;flex:none}.icsep{display:none}.icbar.h{flex-direction:row;justify-content:flex-end;margin:6px 0 0}.icbar.h .icbtn:hover::after{right:0;top:auto;bottom:calc(100% + 8px);transform:none}
+.pvrow{display:grid;grid-template-columns:minmax(0,1fr) 36px;gap:8px;align-items:start}.pvrow .scrwrap{min-width:0;width:100%;align-self:start;aspect-ratio:auto;height:auto;container-type:inline-size;justify-content:flex-start}.icbar{display:flex;flex-direction:column;gap:4px;align-items:center;flex:none}.icsep{display:none}.icbar.h{flex-direction:row;justify-content:flex-start;margin:6px 0 0}.pvrow .icbar:not(.h){align-self:stretch;padding-top:25px;justify-content:space-between}.pvrow .badge{height:17px;line-height:17px}.icbar.h .icbtn:hover::after{left:0;right:auto;top:calc(100% + 8px);bottom:auto;transform:none}
 .btn.icbtn{position:relative;width:32px;height:34px;padding:0;display:inline-flex;align-items:center;justify-content:center}.btn.icbtn svg{flex:none}.btn.icbtn.sm9{width:32px;height:20px}.btn.icbtn.live{background:var(--acc,#7c5cff);color:#fff}
 .icbtn:hover::after{content:attr(data-tip);position:absolute;right:calc(100% + 8px);top:50%;transform:translateY(-50%);white-space:normal;width:max-content;max-width:200px;text-align:left;background:#000;color:#fff;font-size:12px;font-weight:500;line-height:1.35;padding:5px 9px;border-radius:7px;z-index:60;pointer-events:none;box-shadow:0 4px 14px rgba(0,0,0,.5)}
 .splitb{display:inline-flex;flex-direction:column}.splitb .btn:first-child{border-bottom-left-radius:0;border-bottom-right-radius:0}.splitb .btn:last-child{border-top-left-radius:0;border-top-right-radius:0;margin-top:-1px;padding:0}
@@ -7697,7 +7737,7 @@ input[type=range]{accent-color:var(--acc2)}input[type=checkbox]{accent-color:var
 .livep .badge.on{color:var(--ink)}.livep .badge i{width:9px;height:9px}
 .livep .screen{border-radius:10px;border:1px solid var(--line);transition:box-shadow .2s,border-color .2s}
 .livep.onair .screen{border-color:var(--live);box-shadow:0 0 0 1px var(--live),0 0 28px rgba(255,66,88,.28)}
-.where{margin:12px 2px 0}.where b{font-size:19px;font-weight:650}
+.where{margin:12px 2px 0;min-height:27px}.where b{font-size:19px;font-weight:650}
 .navrow{gap:10px;margin:14px 0 10px}
 details.keys{margin-top:12px}details.keys summary{cursor:pointer;color:var(--mut);font-size:12px;list-style:none;display:flex;align-items:center;gap:6px;width:max-content}details.keys summary::-webkit-details-marker{display:none}details.keys summary::before{content:"";width:6px;height:6px;border-right:1.5px solid currentColor;border-bottom:1.5px solid currentColor;transform:rotate(-45deg);transition:transform .15s}details.keys[open] summary::before{transform:rotate(45deg)}details.keys[open] summary{margin-bottom:8px}
 /* slides and lyrics cards */
@@ -7712,22 +7752,85 @@ dialog::backdrop{background:rgba(6,7,9,.66);backdrop-filter:blur(2px)}
 /* timer */
 #big{font-size:58px;font-weight:700;letter-spacing:-.5px}
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
-</style></head><body class="app">__SPLASH__
+/* ===== 1.6.0 design: calm, classy, light first, rail navigation ===== */
+:root{--bg:#0b0c10;--panel:#13151b;--panel2:#191c23;--panel3:#20242d;--line:#22262f;--line2:#323744;--ink:#eef0f5;--mut:#98a0b3;--acc:#8a79ff;--acc2:#a99cff;--accsoft:rgba(138,121,255,.14);--ok:#41d39a;--warn:#f0b64a;--err:#ff6b6b;--live:#ff4258;--sh:0 1px 2px rgba(0,0,0,.3),0 8px 24px rgba(0,0,0,.22);--ring:0 0 0 2px var(--bg),0 0 0 4px var(--acc2);--rad:14px}
+html.light{--bg:#f2f3f7;--panel:#ffffff;--panel2:#f6f7fa;--panel3:#eceef3;--line:#e3e6ed;--line2:#cfd3dd;--ink:#151822;--mut:#667086;--acc:#5a44e3;--acc2:#6e5af0;--accsoft:rgba(90,68,227,.09);--ok:#13845a;--warn:#9a6700;--err:#c93b3b;--live:#e5233b;--sh:0 1px 2px rgba(21,24,34,.04),0 6px 20px rgba(21,24,34,.06);--ring:0 0 0 2px var(--bg),0 0 0 4px var(--acc)}
+body{background:var(--bg)}
+.app{grid-template-columns:68px minmax(0,1fr);grid-template-rows:auto minmax(0,1fr)}
+.topwrap{grid-column:2;grid-row:1}.shell{grid-column:2;grid-row:2}
+.maintabs{grid-column:1;grid-row:1/3;display:flex;flex-direction:column;align-items:center;justify-content:flex-start;gap:6px;padding:14px 0;background:var(--panel);border:0;border-right:1px solid var(--line);overflow:visible!important;flex-wrap:nowrap;position:relative;z-index:30}
+.railbrand{width:38px;height:38px;margin:0 0 12px;flex:none}.railbrand svg{width:38px;height:38px;display:block}
+.maintabs>button{width:46px;height:46px;padding:0!important;border-radius:13px;justify-content:center;gap:0;color:var(--mut);box-shadow:none;position:relative;background:transparent}
+.maintabs>button .ico{width:21px;height:21px;opacity:1}.maintabs>button span{display:none!important}
+.maintabs>button:hover{background:var(--panel3);color:var(--ink)}
+.maintabs>button.on{background:var(--accsoft);color:var(--acc);box-shadow:none}.maintabs>button.on .ico{color:var(--acc)}
+.maintabs>button.on::before{content:"";position:absolute;left:-11px;top:11px;bottom:11px;width:3px;border-radius:0 3px 3px 0;background:var(--acc)}
+.maintabs>button.rec::after{position:absolute;top:8px;right:8px;margin:0}
+.maintabs>button[data-tip]:hover::after,.top .acts .btn[data-tip]:hover::after{content:attr(data-tip);position:absolute;background:#12141a;color:#fff;font-size:12px;font-weight:550;line-height:1;white-space:nowrap;padding:7px 10px;border-radius:8px;box-shadow:0 6px 18px rgba(0,0,0,.28);pointer-events:none;z-index:99}
+.maintabs>button[data-tip]:hover::after{left:calc(100% + 12px);top:50%;transform:translateY(-50%)}
+.top .acts .btn[data-tip]:hover::after{top:calc(100% + 8px);right:0}
+@media(max-height:680px){.maintabs{gap:3px;padding-top:10px}.maintabs>button{width:42px;height:40px}.railbrand{width:32px;height:32px;margin-bottom:6px}.railbrand svg{width:32px;height:32px}}
+/* header */
+.top{padding:12px 22px;background:transparent;gap:14px;align-items:center;flex-wrap:nowrap}
+.brand{font-size:15px;font-weight:650;letter-spacing:-.1px;white-space:nowrap}.brand .logo{position:absolute;width:0;height:0;overflow:hidden;pointer-events:none}.brand small{font-weight:500!important}
+.chips{flex:1;min-width:0;flex-wrap:nowrap;overflow:hidden;gap:6px;margin:0}
+.chip{background:var(--panel);border-color:var(--line);color:var(--mut);padding:5px 11px;font-size:12px;white-space:nowrap}.chip.t{color:var(--ink)}
+.top .acts{display:flex;align-items:center;gap:4px;margin-left:auto;flex:none}
+.top .acts .btn{position:relative;width:34px;height:34px;padding:0;border-radius:10px;background:transparent;border:1px solid transparent;color:var(--mut);display:inline-flex;align-items:center;justify-content:center;gap:0}
+.top .acts .btn .ico{width:18px;height:18px}.top .acts .btn span{display:none}
+.top .acts .btn:hover{background:var(--panel);border-color:var(--line);color:var(--ink)}
+.top .acts #openout{width:auto;padding:0 14px 0 12px;gap:8px;background:var(--acc);color:#fff;border-color:var(--acc);font-weight:600;font-size:13px}.top .acts #openout span{display:inline}.top .acts #openout:hover{background:var(--acc2);border-color:var(--acc2);color:#fff}
+.top .acts #quit:hover{color:var(--err);border-color:rgba(255,107,107,.35)}
+/* surfaces */
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:var(--rad);box-shadow:var(--sh)}
+.ph h2,.panel>.ph>h2{font-size:14px;font-weight:650;letter-spacing:0}
+.btn{border-radius:10px;border-color:var(--line2);background:var(--panel);color:var(--ink)}.btn:hover{background:var(--panel3)}
+.btn.pri,.btn.big.pri{background:var(--acc);border-color:var(--acc);color:#fff;box-shadow:0 4px 14px color-mix(in srgb,var(--acc) 35%,transparent)}.btn.pri:hover{background:var(--acc2);border-color:var(--acc2)}
+.btn.live{background:var(--live);border-color:var(--live);color:#fff}.btn.live:hover{filter:brightness(1.07);background:var(--live)}
+input[type=text],input[type=search],input[type=number],input[type=password],input:not([type]),select,textarea,.sel{border-radius:10px;border-color:var(--line2);background:var(--panel)}
+html.light input[type=text],html.light input:not([type]),html.light select,html.light textarea,html.light .sel{background:#fff}
+.search{border-radius:12px;background:var(--panel2);border-color:var(--line)}
+.seg{background:var(--panel3);border:0;border-radius:11px;padding:3px;gap:2px}.seg button{background:transparent;border-radius:8px;color:var(--mut);padding:6px 13px;font-weight:600}.seg button:hover{color:var(--ink)}.seg button.on{background:var(--panel);color:var(--acc);box-shadow:0 1px 3px rgba(0,0,0,.18)}
+html:not(.light) .seg button.on{background:var(--acc);color:#fff;box-shadow:none}
+.tabs2{background:var(--panel3);border:0;border-radius:11px;padding:3px}.tabs2 button{border-radius:8px;color:var(--mut)}.tabs2 button.on{background:var(--panel);color:var(--acc);box-shadow:0 1px 3px rgba(0,0,0,.16)}html:not(.light) .tabs2 button.on{background:var(--acc);color:#fff;box-shadow:none}
+.kbd{color:var(--mut)}kbd{background:var(--panel3);border-color:var(--line2);color:var(--ink)}
+dialog{background:var(--panel);border-radius:18px;border:1px solid var(--line);box-shadow:0 30px 80px rgba(8,10,20,.35)}
+dialog::backdrop{background:rgba(12,14,24,.45);backdrop-filter:blur(3px)}
+#setTabs{background:var(--panel3);border:0;border-radius:12px;padding:4px}#setTabs button{border-radius:9px}#setTabs button.on{background:var(--panel);color:var(--acc);box-shadow:0 1px 3px rgba(0,0,0,.16)}html:not(.light) #setTabs button.on{background:var(--acc);color:#fff;box-shadow:none}
+dialog .two{align-items:end}
+#thList .pi.cur,#thList .cur{background:var(--accsoft)!important}
+.livep .row.lay2{flex-direction:column;align-items:flex-start;gap:5px}.livep .row.lay2>.kbd:first-child{flex:none}
+.btn.icbtn.off{opacity:.38}
+/* live output: calmer */
+.livep,#liveSide>.panel{border-radius:var(--rad)}
+details.opts{margin-top:10px;border:1px solid var(--line);border-radius:12px;background:var(--panel2);padding:0 12px}
+details.opts>summary{list-style:none;cursor:pointer;display:flex;align-items:center;gap:10px;padding:10px 0;font-weight:600;font-size:13px}
+details.opts>summary::-webkit-details-marker{display:none}
+details.opts>summary::after{content:"";width:7px;height:7px;border-right:2px solid var(--mut);border-bottom:2px solid var(--mut);transform:rotate(45deg);margin:-3px 2px 0 auto;flex:none;transition:transform .15s}
+details.opts[open]>summary::after{transform:rotate(-135deg);margin-top:3px}
+details.opts>summary small{font-weight:500;color:var(--mut);font-size:12px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-left:auto}
+details.opts>.row{padding-bottom:10px;margin-top:0!important}details.opts[open]>summary{border-bottom:1px solid var(--line);margin-bottom:10px}
+details.tipsd{margin-top:8px}details.tipsd>summary{color:var(--mut);font-size:12.5px}
+.navrow{grid-template-columns:1fr 1fr!important}.navrow .btn.big{height:52px;border-radius:13px;font-size:14.5px;white-space:nowrap;padding:0 8px;min-width:0}
+/* scripture list rows and queue */
+.pi,.sr,.rf{border-radius:11px}
+::selection{background:color-mix(in srgb,var(--acc) 35%,transparent)}
+</style><script>try{if(localStorage.getItem("sc-theme")!=="dark")document.documentElement.classList.add("light")}catch(e){}</script></head><body class="app">__SPLASH__
 <div class="topwrap"><header class="top">
  <div class="brand"><span class="logo"><svg viewBox="0 0 1024 1024" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><defs><linearGradient id="lgt" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#34277a"/><stop offset="1" stop-color="#0f0d24"/></linearGradient><linearGradient id="lgs" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffdc7a"/><stop offset="1" stop-color="#ff7a3a"/></linearGradient></defs><rect width="1024" height="1024" rx="230" fill="url(#lgt)"/><path d="M252 620a260 260 0 0 1 520 0z" fill="url(#lgs)"/><rect x="170" y="670" width="684" height="44" rx="22" fill="#f2eeff"/><rect x="668" y="634" width="80" height="116" rx="26" fill="#fff"/><rect x="700" y="660" width="16" height="64" rx="8" fill="#7c5cff"/></svg></span>Sunday Control <small id="verTag" style="font-weight:400;opacity:.55;font-size:11px;margin-left:4px"></small></div>
  <div class="chips"><span class="chip warn" id="chipOut"><i></i><span>Output screen not open</span></span>
-  <span class="chip" id="chipBible"><i></i><span>No Bible loaded</span></span><span class="chip warn" id="chipPP" style="cursor:pointer" title="ProPresenter connection"><i></i><span>ProPresenter: not set up</span></span><span class="chip" id="chipPre" style="cursor:pointer" title="Check everything before the service"><i></i><span>Pre-service check</span></span><span class="chip t" id="chipClock"></span><span class="chip t hide" id="chipTimer"></span><span class="chip hide" id="chipAir" style="background:rgba(255,59,78,.18);border-color:var(--live);color:var(--ink)"><i style="background:var(--live)"></i><span>ON AIR</span></span><span class="chip warn hide" id="chipReh"><i></i><span>REHEARSAL &mdash; nothing is sent</span></span></div>
+  <span class="chip" id="chipBible"><i></i><span>No Bible loaded</span></span><span class="chip warn" id="chipPP" style="cursor:pointer" title="ProPresenter connection"><i></i><span>ProPresenter: not set up</span></span><span class="chip" id="chipPre" style="cursor:pointer" title="Check everything before the service"><i></i><span>Pre-service check</span></span><span class="chip t" id="chipClock"></span><span class="chip t hide" id="chipTimer"></span><span class="chip hide" id="chipAir" style="background:rgba(255,59,78,.18);border-color:var(--live);color:var(--ink)"><i style="background:var(--live)"></i><span>ON AIR</span></span><span class="chip warn hide" id="chipReh"><i></i><span>REHEARSAL &mdash; nothing is sent</span></span><div class="acts"><button class="btn" id="openout" title="Open the Output screen for the projector">&#9635; Output</button><button class="btn" id="openstage" title="A screen for the minister: clock, timer, the verse on screen, what is next and your messages">&#9201; Stage screen</button>
+  <button class="btn" id="remotebtn" title="Phone remote">&#128241; Phone</button><button class="btn" id="planbtn" title="Plan a service from your Word files">&#128203; Plan</button><button class="btn" id="layReset" title="Put the Scripture panels back to their normal sizes">&#8634;</button><button class="btn" id="setbtn" title="Settings">&#9881; Settings</button><button class="btn" id="themeBtn" title="Dark / light">&#9788;</button><button class="btn" id="quit" title="Quit Sunday Control">Quit</button></div>
 </header>
 <div class="updbar hide" id="updBar"></div><div class="hearbar hide" id="hearBar"></div><div class="hearbar hide" id="rsBar"></div></div>
-<nav class="maintabs" id="mainTabs"><button data-v="scr" class="on">&#128214; Scripture</button><button data-v="tim">&#9201; Timer</button><button data-v="pp">&#127899; ProPresenter</button><button data-v="sld">&#127902; Slides</button><button data-v="lyr">&#127925; Lyrics</button><button data-v="cam">&#127909; Camera</button><button data-v="sm">&#127908; Sermon</button><button data-v="qt">&#128172; Quotes</button><button data-v="lt">&#127991; Lower thirds</button><button data-v="med">&#128444; Media</button><div class="acts"><button class="btn" id="openout" title="Open the Output screen for the projector">&#9635; Output</button><button class="btn" id="openstage" title="A screen for the minister: clock, timer, the verse on screen, what is next and your messages">&#9201; Stage screen</button>
-  <button class="btn" id="remotebtn" title="Phone remote">&#128241; Phone</button><button class="btn" id="planbtn" title="Plan a service from your Word files">&#128203; Plan</button><button class="btn" id="layReset" title="Put the Scripture panels back to their normal sizes">&#8634;</button><button class="btn" id="setbtn" title="Settings">&#9881; Settings</button><button class="btn" id="themeBtn" title="Dark / light">&#9788;</button><button class="btn" id="quit" title="Quit Sunday Control">Quit</button></div></nav>
+<nav class="maintabs" id="mainTabs"><div class="railbrand" id="railBrand"></div><button data-v="scr" class="on">&#128214; Scripture</button><button data-v="tim">&#9201; Timer</button><button data-v="pp">&#127899; ProPresenter</button><button data-v="sld">&#127902; Slides</button><button data-v="lyr">&#127925; Lyrics</button><button data-v="cam">&#127909; Camera</button><button data-v="sm">&#127908; Sermon</button><button data-v="qt">&#128172; Quotes</button><button data-v="lt">&#127991; Lower thirds</button><button data-v="med">&#128444; Media</button></nav>
 <div class="shell"><div class="views">
 <div class="view" id="v-scr"><div class="cols">
  <div class="col colL"><section class="panel" id="findPanel"><div class="ph"><h2>Find a scripture</h2></div><div class="pb">
    <div class="search"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
     <input id="q" type="text" placeholder="e.g. heb 11:6 or 1cor 13:4-7" autocomplete="off" autofocus></div>
    <div class="row" style="margin-top:10px"><button class="btn live" id="show">Show live</button><button class="btn" id="add">Add to queue</button></div>
-   <div class="kbd" style="margin-top:7px">Or type words, like <i>faith without works</i>, to find a verse. &nbsp;<kbd>Enter</kbd> show live &nbsp; <kbd>Ctrl</kbd>+<kbd>Enter</kbd> add to queue &nbsp; use <kbd>;</kbd> for several &nbsp; add a version: <i>john 3:16 nkjv</i></div>
+   <details class="keys tipsd"><summary>Search tips</summary><div class="kbd">Or type words, like <i>faith without works</i>, to find a verse. &nbsp;<kbd>Enter</kbd> show live &nbsp; <kbd>Ctrl</kbd>+<kbd>Enter</kbd> add to queue &nbsp; use <kbd>;</kbd> for several &nbsp; add a version: <i>john 3:16 nkjv</i></div></details>
    <div class="res" id="res"></div></div></section><div class="gut gutr" data-g="fh"></div><section class="panel grow"><div class="ph"><h2>Queue</h2><button class="btn sm" id="qimport">Import&hellip;</button><button class="btn sm" id="qclear">Clear</button></div><div class="pb">
    <div id="queue"></div><div class="empty" id="qempty">Add scriptures ahead of time, then step through them.</div></div></section><div class="gut gutr" data-g="rh"></div><section class="panel" id="recentPanel"><div class="ph"><h2>Recent</h2></div><div class="pb"><div class="chips2" id="recent"></div><div class="empty" id="rempty">Scriptures you show will appear here.</div></div></section></div>
  <div class="gut" data-g="cl"></div>
@@ -7998,16 +8101,16 @@ dialog::backdrop{background:rgba(6,7,9,.66);backdrop-filter:blur(2px)}
    <label class="l">Or transcribe a recording</label>
    <div class="row"><button class="btn sm" id="smFileBtn">Choose a recording&hellip;</button><input type="file" id="smFile" accept="audio/*,video/*,.mp3,.m4a,.wav,.mp4,.mov,.aac,.ogg,.flac,.webm" class="hide"><span id="smFileMsg" class="kbd"></span></div>
    <div class="prog hide" id="smProgW"><i id="smProg"></i></div>
-   <h2 style="margin:16px 0 6px;font-size:14px">Scripture the preacher calls</h2>
-   <p class="kbd" style="margin:0 0 8px">While you are listening, a reference spoken out loud (like &ldquo;John 3:16&rdquo;) can open by itself. If the preacher reads or retells a verse without naming it, the app suggests it and waits for you.</p>
+   <details class="opts" style="margin-top:14px"><summary><span>Scripture the preacher calls</span></summary>
+      <p class="kbd" style="margin:0 0 8px">While you are listening, a reference spoken out loud (like &ldquo;John 3:16&rdquo;) can open by itself. If the preacher reads or retells a verse without naming it, the app suggests it and waits for you.</p>
    <div class="two"><div><label class="l">A reference spoken out loud</label><select id="hrRef" class="sel"><option value="auto">Open it on screen straight away</option><option value="ask">Ask me first</option><option value="off">Do nothing</option></select></div>
    <div><label class="l">Verse read or retold, no reference</label><select id="hrTxt" class="sel"><option value="ask">Ask me first</option><option value="off">Do nothing</option></select></div></div>
    <div class="row" style="margin-top:8px"><input type="text" id="hrTry" class="lyrform-in" style="flex:1;min-width:0" placeholder="Try it: type what a preacher might say"><button class="btn sm" id="hrGo">Try</button></div>
    <p id="hrMsg" class="kbd" style="margin:4px 0 8px"></p>
+   </details>
    <div id="hrList"></div>
-   <div class="row" style="margin-top:14px"><button class="btn sm" id="smClear">Clear everything (clean slate)</button></div>
    <p id="smErr" class="msg" style="margin-top:10px"></p>
-   <div class="row" style="margin-top:14px"><button class="btn sm" id="smOpenSet">Sermon setup (Settings)&hellip;</button></div>
+   <div class="row" style="margin-top:14px"><button class="btn sm" id="smClear">Clear everything</button><button class="btn sm" id="smOpenSet">Sermon setup&hellip;</button></div>
    <p class="kbd" id="smLag" style="margin:4px 0 0"></p>
  </div></section></div>
  <div class="col"><section class="panel grow"><div class="ph"><h2>The message</h2><div class="seg" id="smTabs"><button data-p="flag" class="on">&#11088; Flagged</button><button data-p="trans">Transcript</button><button data-p="notes">Notes</button></div></div><div class="pb smpb">
@@ -8031,16 +8134,16 @@ dialog::backdrop{background:rgba(6,7,9,.66);backdrop-filter:blur(2px)}
 <aside id="liveSide"><section class="panel grow livep"><div class="ph"><h2>Live output</h2>
     <div class="seg" id="seg"><button id="vOne">One verse</button><button id="vMany">Several verses</button></div></div><div class="pb">
    <div class="pvrow"><div class="scrwrap"><div class="badge" id="badge"><i></i><span id="badgeT">CLEARED</span></div><div class="screen"><iframe id="pvf"></iframe></div></div>
-   <div class="icbar"><span class="splitb"><button class="btn icbtn" id="clear" data-tip="Clear words (scripture, lyrics, slide). Background and camera stay" aria-label="Clear words"><svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20H9l-5-5a2 2 0 0 1 0-2.8l8.5-8.5a2 2 0 0 1 2.8 0l5 5a2 2 0 0 1 0 2.8L12 20"/><path d="M8 10l6 6"/></svg></button><button class="btn icbtn sm9" id="clearMore" data-tip="More: clear background, camera or everything" aria-label="More clear options"><svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg></button></span><button class="btn icbtn" id="black" data-tip="Black screen (B)" aria-label="Black screen"><svg viewBox="0 0 24 24" width="19" height="19" fill="currentColor"><rect x="3" y="5" width="18" height="14" rx="2.5"/></svg></button><button class="btn icbtn" id="resume" data-tip="Show again" aria-label="Show again"><svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg></button><button class="btn icbtn" id="prevScr" data-tip="Previous scripture" aria-label="Previous scripture"><svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14L4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/></svg></button><button class="btn icbtn" id="follow" data-tip="Follow reading: off. Moves to the next verse as the minister reads it (needs Listen on)" aria-label="Follow reading"><svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 10v4M8 6v12M12 3v18M16 8v8M20 11v2"/></svg></button></div></div>
-   <div class="icbar h"><button class="btn icbtn" id="iprev" data-tip="Previous queue item" aria-label="Previous queue item"><svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 15l6-6 6 6"/></svg></button><button class="btn icbtn" id="inext" data-tip="Next queue item" aria-label="Next queue item"><svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg></button><button class="btn icbtn" id="smaller" data-tip="Smaller text" aria-label="Smaller text"><b style="font-size:12px">A&minus;</b></button><button class="btn icbtn" id="bigger" data-tip="Bigger text" aria-label="Bigger text"><b style="font-size:15px">A+</b></button></div>
+   <div class="icbar"><button class="btn icbtn" id="clear" data-tip="Clear words (scripture, lyrics, slide). Background and camera stay" aria-label="Clear words"><svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20H9l-5-5a2 2 0 0 1 0-2.8l8.5-8.5a2 2 0 0 1 2.8 0l5 5a2 2 0 0 1 0 2.8L12 20"/><path d="M8 10l6 6"/></svg></button><button class="btn icbtn" id="clearBg" data-tip="Clear background (picture or video)" aria-label="Clear background"><svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="1.6"/><path d="M21 16l-5-5-8 8"/><path d="M3 3l18 18"/></svg></button><button class="btn icbtn" id="clearCam" data-tip="Take the camera off the screen" aria-label="Take camera off"><svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 10l5-3v10l-5-3"/><rect x="2" y="6" width="13" height="12" rx="2"/><path d="M3 3l18 18"/></svg></button><button class="btn icbtn" id="black" data-tip="Black screen (B)" aria-label="Black screen"><svg viewBox="0 0 24 24" width="19" height="19" fill="currentColor"><rect x="3" y="5" width="18" height="14" rx="2.5"/></svg></button></div></div>
+   <div class="icbar h"><button class="btn icbtn" id="resume" data-tip="Show again" aria-label="Show again"><svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg></button><button class="btn icbtn" id="prevScr" data-tip="Previous scripture" aria-label="Previous scripture"><svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14L4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/></svg></button><button class="btn icbtn" id="follow" data-tip="Follow reading: off. Moves to the next verse as the minister reads it (needs Listen on)" aria-label="Follow reading"><svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 10v4M8 6v12M12 3v18M16 8v8M20 11v2"/></svg></button><button class="btn icbtn" id="iprev" data-tip="Previous queue item" aria-label="Previous queue item"><svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 15l6-6 6 6"/></svg></button><button class="btn icbtn" id="inext" data-tip="Next queue item" aria-label="Next queue item"><svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg></button><button class="btn icbtn" id="smaller" data-tip="Smaller text" aria-label="Smaller text"><b style="font-size:12px">A&minus;</b></button><button class="btn icbtn" id="bigger" data-tip="Bigger text" aria-label="Bigger text"><b style="font-size:15px">A+</b></button></div>
    <div id="camPill" class="hide camline"><span>&#127909; Camera is on the screen</span><button class="btn sm" id="camPillOff">Take off</button></div>
-   <div class="where"><b id="wLab">&mdash;</b><span id="wSub"></span></div>
-   <div class="row" style="margin-top:8px"><span class="kbd">Show scripture on</span><div class="seg" id="routeSeg"><button id="rOwn">Our screen</button><button id="rPP">ProPresenter</button><button id="rBoth">Both</button></div></div>
-   <div class="row" style="margin-top:8px"><span class="kbd">Scripture shows as</span><div class="seg" id="layScr"><button data-v="full">Full screen</button><button data-v="lower">Lower third</button></div></div>
-   <div class="row" style="margin-top:8px"><span class="kbd">Lyrics show as</span><div class="seg" id="laySly"><button data-v="full">Full screen</button><button data-v="lower">Lower third</button></div></div>
+   <div class="where"><b id="wLab"></b><span id="wSub"></span></div>
+<div class="row lay2" style="margin-top:8px"><span class="kbd">Show on</span><div class="seg" id="routeSeg"><button id="rOwn">Our screen</button><button id="rPP">ProPresenter</button><button id="rBoth">Both</button></div></div>
+   <div class="row lay2" style="margin-top:8px"><span class="kbd">Display as</span><div class="seg" id="layAll"><button data-v="full">Full screen</button><button data-v="lower">Lower third</button></div></div>
+   <span class="hide"><span id="layScr"><button data-v="full"></button><button data-v="lower"></button></span><span id="laySly"><button data-v="full"></button><button data-v="lower"></button></span></span>
    <div id="ppRouteErr" class="msg hide" style="margin-top:6px;font-size:13px"></div>
    <div class="row hide" id="verRow" style="margin-top:8px"><span class="kbd">Bible version</span><select id="verSel" class="sel"></select><span class="kbd">Compare with</span><select id="cmpSel" class="sel"></select></div>
-   <div class="navrow"><button class="btn big" id="prev">&#8249; Back</button><button class="btn big pri" id="next">Next verse &#8250;</button></div>
+   <div class="navrow"><button class="btn big" id="prev">&#8249; Previous verse</button><button class="btn big pri" id="next">Next verse &#8250;</button></div>
    <details class="keys" id="hlD"><summary>Highlight words on the screen</summary><div class="kbd" style="margin:6px 0">Pick a colour, then tap the words you want highlighted. Only the words you tap are highlighted. Tap a highlighted word again to remove it (tap with another colour to change its colour).</div>
     <div class="row" id="hlSw" style="gap:8px;margin:4px 0 8px;align-items:center"></div>
     <div id="hlWords" style="line-height:2.1;font-size:15px"></div><div class="row" style="margin-top:6px"><button class="btn sm" id="hlClr">Clear highlights</button></div></details>
@@ -8069,7 +8172,7 @@ dialog::backdrop{background:rgba(6,7,9,.66);backdrop-filter:blur(2px)}
 
 <script>
 __COMMON__
-if(localStorage.getItem('sc-theme')==='light')document.documentElement.classList.add('light');
+if(localStorage.getItem('sc-theme')!=='dark')document.documentElement.classList.add('light');
 $('#themeBtn').onclick=()=>{const l=document.documentElement.classList.toggle('light');localStorage.setItem('sc-theme',l?'light':'dark');};
 /* ---------- search ---------- */
 const say=m=>{$('#res').innerHTML=m?'<div class="r e">'+esc(m)+'</div>':'';};
@@ -8119,7 +8222,7 @@ document.addEventListener('input',e=>{if(e.target&&e.target.id==='hlCustom'){HLC
 function hlTxt(c){const n=parseInt(c.slice(1),16),r=n>>16&255,g=n>>8&255,b=n&255;return (0.299*r+0.587*g+0.114*b)>150?'#111':'#fff';}
 $('#hlWords').onclick=e=>{const sp=e.target.closest('.hlw');if(!sp||!sp.dataset.p)return;const m=new Map($('#hlWords')._act||[]);const p=sp.dataset.p;if(m.get(p)===HLC)m.delete(p);else m.set(p,HLC);api('/api/hl',{hl:[...m]});};
 $('#hlClr').onclick=()=>api('/api/hl',{hl:[]});hlSwatches();
-$('#prevScr').onclick=()=>api('/api/prevscr',{}).then(r=>{if(r&&!r.ok&&typeof toast==='function')toast(r.error);});$('#clear').onclick=()=>api('/api/display',{mode:'blank'});$('#clearMore').onclick=e=>clrMenu(e.currentTarget,l=>api('/api/clear',{layer:l}));$('#black').onclick=()=>api('/api/display',{mode:'black'});$('#resume').onclick=()=>api('/api/display',{mode:'resume'});
+$('#prevScr').onclick=()=>api('/api/prevscr',{}).then(r=>{if(r&&!r.ok&&typeof toast==='function')toast(r.error);});$('#clear').onclick=()=>api('/api/display',{mode:'blank'});$('#clearBg').onclick=()=>api('/api/clear',{layer:'media'});$('#clearCam').onclick=()=>api('/api/clear',{layer:'cam'});$('#black').onclick=()=>api('/api/display',{mode:'black'});$('#resume').onclick=()=>api('/api/display',{mode:'resume'});
 $('#bigger').onclick=()=>api('/api/scale',{delta:.1});$('#smaller').onclick=()=>api('/api/scale',{delta:-.1});
 $('#vOne').onclick=()=>api('/api/settings',{view:'verse'});$('#vMany').onclick=()=>api('/api/settings',{view:'group'});
 addEventListener('keydown',e=>{
@@ -8496,7 +8599,7 @@ function camRender(){const c=(ST&&ST.live&&ST.live.cam)||{},cs=(ST&&ST.camstat)|
   $('#camOn').classList.toggle('pri',!c.on);$('#camOff').classList.toggle('pri',!!c.on);
   $('#camStat').innerHTML=c.on?('<b style="color:#ef5350">● ON SCREEN</b>'+(cs.msg?' · '+(cs.ok?'':'<span style="color:#ef5350">')+esc(cs.msg)+(cs.ok?'':'</span>'):'')):(cs.ok===false&&cs.msg?'<span style="color:#ef5350">'+esc(cs.msg)+'</span>':'Off screen');}
 function camOpen(){if(!ST){setTimeout(camOpen,300);return;}const c=ST.live.cam||{};if(!c.video&&!c.mic&&(CDEV.video||CDEV.mic))camApi({video:CDEV.video,mic:CDEV.mic});camDevices();camRender();}
-function camPill(){const c=(ST&&ST.live&&ST.live.cam)||{};$('#camPill').classList.toggle('hide',!c.on);$('#mainTabs>[data-v="cam"]').classList.toggle('rec',!!c.on);}
+function camPill(){const c=(ST&&ST.live&&ST.live.cam)||{};$('#clearCam').classList.toggle('off',!c.on);$('#clearBg').classList.toggle('off',!(ST&&ST.live&&ST.live.mlay&&ST.live.media));$('#camPill').classList.toggle('hide',!c.on);$('#mainTabs>[data-v="cam"]').classList.toggle('rec',!!c.on);}
 $('#camStart').onclick=camPreview;$('#camStopB').onclick=camStop;
 $('#camSelV').onchange=e=>{CDEV.video=e.target.value;try{localStorage.setItem('sc-cam',JSON.stringify(CDEV));}catch(x){}camApi({video:CDEV.video});if(CPREV)camPreview();};
 $('#camSelM').onchange=e=>{CDEV.mic=e.target.value;try{localStorage.setItem('sc-cam',JSON.stringify(CDEV));}catch(x){}camApi({mic:CDEV.mic});if(CPREV)camPreview();};
@@ -9041,10 +9144,16 @@ const UI_ICONS={
  themeBtn:'<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M6.3 17.7l-1.4 1.4M19.1 4.9l-1.4 1.4"/>',
  quit:'<path d="M18.4 6.6a9 9 0 1 1-12.8 0M12 2v10"/>'};
 (function(){const svg=k=>'<svg class="ico" viewBox="0 0 24 24" aria-hidden="true">'+UI_ICONS[k]+'</svg>';
-  $$('#mainTabs>button[data-v]').forEach(b=>{const k=b.dataset.v;if(UI_ICONS[k]){const t=b.textContent.replace(/^\S+\s+/,'');b.title=t;b.innerHTML=svg(k)+'<span>'+t+'</span>';}});
+  $$('#mainTabs>button[data-v]').forEach(b=>{const k=b.dataset.v;if(UI_ICONS[k]){const t=b.textContent.replace(/^\S+\s+/,'');b.dataset.tip=t;b.setAttribute('aria-label',t);b.removeAttribute('title');b.innerHTML=svg(k)+'<span>'+t+'</span>';}});
   Object.keys(UI_ICONS).forEach(k=>{const b=document.getElementById(k);if(b&&b.tagName==='BUTTON'){const t=b.textContent.replace(/^\S+\s*/,'').trim();b.innerHTML=svg(k)+(t&&k!=='layReset'&&k!=='themeBtn'?'<span>'+t+'</span>':'');if(k==='quit')b.innerHTML=svg(k)+'<span>Quit</span>';}});
-  $$('#mainTabs .acts .btn').forEach(b=>{if(!b.title)b.title=(b.textContent||'').trim();});const th=document.getElementById('themeBtn');if(th)th.title='Switch between dark and light';const lr=document.getElementById('layReset');if(lr)lr.setAttribute('aria-label','Reset panel sizes');
+  $$('.top .acts .btn').forEach(b=>{const t=(b.getAttribute('title')||b.textContent||'').trim();b.dataset.tip=t;b.setAttribute('aria-label',t);b.removeAttribute('title');});const th=document.getElementById('themeBtn');if(th){th.dataset.tip='Switch between light and dark';th.setAttribute('aria-label','Switch between light and dark');}const lr=document.getElementById('layReset');if(lr){lr.setAttribute('aria-label','Reset panel sizes');lr.dataset.tip='Reset panel sizes';}const rb=document.getElementById('railBrand'),lg=document.querySelector('.brand .logo');if(rb&&lg)rb.innerHTML=lg.innerHTML;
 })();
+(function(){const d=document.getElementById('outOpts');if(!d)return;try{if(localStorage.getItem('sc-opts')==='1')d.open=true;}catch(e){}d.addEventListener('toggle',()=>{try{localStorage.setItem('sc-opts',d.open?'1':'0')}catch(e){}});
+  const nm={rOwn:'Our screen',rPP:'ProPresenter',rBoth:'Both'},ly=v=>v==='lower'?'Lower third':'Full screen';
+  function sum(){const r=['rOwn','rPP','rBoth'].find(i=>document.getElementById(i)&&document.getElementById(i).classList.contains('on'));
+   const on=id=>{const b=document.querySelector('#'+id+' button.on');return b?b.dataset.v:'full'};
+   const el=document.getElementById('optSum');if(el)el.textContent=(r&&r!=='rOwn'?nm[r]+' \u00b7 ':'')+'Scripture '+(on('layScr')==='lower'?'lower':'full')+' \u00b7 Lyrics '+(on('laySly')==='lower'?'lower':'full');}
+  new MutationObserver(sum).observe(d,{subtree:true,attributes:true,attributeFilter:['class']});setInterval(sum,1500);sum();})();
 const LTD={items:[],style:'bar',accent:'#6d5dfc',pos:'left',size:100,hold:8};let LTEDIT='',LTRK='';
 function ltCfg(){return Object.assign({},LTD,(ST&&ST.settings&&ST.settings.lt)||{});}
 function ltForm(){return {style:$('#ltStyle').value,accent:$('#ltAcc').value,pos:$('#ltPos').value,vpos:$('#ltV').value,edge:+$('#ltEdge').value,size:+$('#ltSize').value};}
@@ -9115,7 +9224,7 @@ function drawUpd(S){
 }
 $('#follow').onclick=()=>api('/api/heard/set',{autoadv:(ST&&ST.settings&&ST.settings.autoadv==='on')?'off':'on'});
 $('#hrRef').onchange=$('#hrTxt').onchange=()=>api('/api/heard/set',{hear_ref:$('#hrRef').value,hear_txt:$('#hrTxt').value});
-$$('#layScr button').forEach(b=>b.onclick=()=>api('/api/layout',{lay_scr:b.dataset.v}));$$('#laySly button').forEach(b=>b.onclick=()=>api('/api/layout',{lay_sly:b.dataset.v}));
+$$('#layAll button').forEach(b=>b.onclick=()=>api('/api/layout',{lay_scr:b.dataset.v,lay_sly:b.dataset.v}));
 (function(){
   const msg=t=>{$('#ltMsg').textContent=t;setTimeout(()=>{if($('#ltMsg').textContent===t)$('#ltMsg').textContent='';},3500);};
   const vals=()=>({l1:$('#ltL1').value.trim(),l2:$('#ltL2').value.trim()});
@@ -9163,7 +9272,7 @@ document.addEventListener('click',async e=>{const id=e.target&&e.target.id;if(id
  else if(id==='updNow'){$('#updTxt').textContent='Checking\u2026';await api('/api/update',{action:'check'});drawUpd(ST);}
  else if(id==='updAuto'){await api('/api/update',{action:'auto',on:$('#updAuto').checked});}});
 function render(S){
-  drawUpd(S);drawHeard(S);ltRender();drawPP(S);$$('#layScr button').forEach(b=>b.classList.toggle('on',b.dataset.v===(S.settings.lay_scr||'full')));$$('#laySly button').forEach(b=>b.classList.toggle('on',b.dataset.v===(S.settings.lay_sly||'full')));$('#verTag').textContent=S.update?'v'+S.update.cur:'';
+  drawUpd(S);drawHeard(S);ltRender();drawPP(S);$$('#layScr button').forEach(b=>b.classList.toggle('on',b.dataset.v===(S.settings.lay_scr||'full')));$$('#laySly button').forEach(b=>b.classList.toggle('on',b.dataset.v===(S.settings.lay_sly||'full')));{const a=S.settings.lay_scr||'full',c=S.settings.lay_sly||'full';$$('#layAll button').forEach(b=>b.classList.toggle('on',a===c&&b.dataset.v===a));}$('#verTag').textContent=S.update?'v'+S.update.cur:'';
   $('#tAuto').checked=S.runsheet.auto!==false;$('#tRehearse').checked=!!S.runsheet.rehearsal;$('#tStage').checked=!!S.runsheet.stage_warn;$('#chipReh').classList.toggle('hide',!S.runsheet.rehearsal);
   const L=S.live;
   const nv=(S.bible.versions||[]).length;
@@ -9174,7 +9283,7 @@ function render(S){
   const showing=L.mode==='scripture',isMedia=!!(L.mlay&&L.media)&&!showing&&L.mode!=='slide',isSlide=L.mode==='slide'&&!!L.slide;
   $('#badge').classList.toggle('on',showing||isMedia||isSlide);$('.livep').classList.toggle('onair',showing||isMedia||isSlide);$('#badgeT').textContent=(showing||isMedia||isSlide)?'LIVE':(L.mode==='black'?'BLACK':'CLEARED');
   const multiV=(S.bible.versions||[]).length>1&&S.settings.show_version!==false;
-  $('#wLab').textContent=isSlide?L.slide.deckname:isMedia?L.media.name:(showing?L.label+(L.ver2?'  \u00b7 '+L.ver+' / '+L.ver2:(multiV&&L.ver?'  \u00b7 '+L.ver:'')):'\u2014');
+  $('#wLab').textContent=isSlide?L.slide.deckname:isMedia?L.media.name:(showing?L.label+(L.ver2?'  \u00b7 '+L.ver+' / '+L.ver2:(multiV&&L.ver?'  \u00b7 '+L.ver:'')):'');
   $('#wSub').textContent=isSlide?((L.slide.label?L.slide.label+' \u00b7 ':'')+'slide '+(L.slide.idx+1)+' of '+L.slide.n):isMedia?(L.media.kind==='video'?(L.media.paused?'video paused':'video playing'):'picture on screen'):showing?(L.pagecount>1?('verse '+(L.page+1)+' of '+L.pagecount+' in '+L.plabel):(L.pagecount===1?'':'reading on')):'';
   $('#queue').innerHTML=S.queue.map((q,i)=>`<div class="qi ${q.id===L.qid?'on':''}" data-s="${q.id}"><span class="n">${q.id===L.qid?'\u25b6':i+1}</span>
     <span class="lab"><b>${esc(q.label)}</b><small>${q.n} verse${q.n>1?'s':''}${q.verlabel?' \u00b7 '+esc(q.verlabel):''}</small></span>
