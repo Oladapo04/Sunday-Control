@@ -49,7 +49,7 @@ import urllib.parse
 import urllib.request
 from urllib.parse import parse_qs, quote, urlparse
 
-APP_VERSION = "1.5.8"
+APP_VERSION = "1.5.9"
 def _data_root():
     """Where the app keeps its files: %APPDATA% on Windows, Application Support on a Mac, ~/.config on Linux."""
     if os.environ.get("APPDATA"):
@@ -1158,7 +1158,7 @@ def api_media_delete(req):
     if not m:
         return {"ok": True}
     if LIVE["media"] and LIVE["media"]["id"] == m["id"]:
-        LIVE.update(mode="blank", media=None)
+        LIVE.update(media=None, mlay=False)
     SETTINGS["media"] = [x for x in SETTINGS["media"] if x["id"] != m["id"]]
     if (SETTINGS.get("bgvideo") or {}).get("id") == m["id"]:
         SETTINGS["bgvideo"] = dict(SETTINGS["bgvideo"], id="")
@@ -1177,7 +1177,9 @@ def api_media_show(req):
     m, p = _media_path(req.get("id"))
     if not m or not os.path.isfile(p):
         raise ValueError("That picture or video is not in the library any more.")
-    LIVE.update(mode="media", media={"id": m["id"], "name": m["name"], "kind": m["kind"],
+    if LIVE["mode"] == "media":
+        LIVE["mode"] = "blank"
+    LIVE.update(mlay=True, media={"id": m["id"], "name": m["name"], "kind": m["kind"],
                                      "fit": "cover" if req.get("fit") == "cover" else "contain",
                                      "loop": bool(req.get("loop", False)), "muted": bool(req.get("muted", False)),
                                      "paused": False, "stamp": time.time()})
@@ -1187,7 +1189,7 @@ def api_media_show(req):
 
 def api_media_ctl(req):
     m = LIVE.get("media")
-    if LIVE["mode"] != "media" or not m:
+    if not LIVE.get("mlay") or not m:
         raise ValueError("Nothing from the media library is on the screen.")
     m = dict(m)
     op = req.get("op")
@@ -1670,7 +1672,7 @@ DEFAULT_SETTINGS = {"theme": "dark", "font": "Segoe UI", "vnums": False, "maxch"
 SETTINGS = dict(DEFAULT_SETTINGS)
 LIVE = {"mode": "blank", "label": "", "qid": None, "page": 0, "pagecount": 0, "text": [], "scale": 1.0,
         "book": None, "chapter": None, "verse": None, "pstart": None, "pend": None, "plabel": "",
-        "vid": None, "ver": "", "ver2": "", "text2": [], "media": None, "slide": None, "last": "",
+        "vid": None, "ver": "", "ver2": "", "text2": [], "media": None, "mlay": False, "slide": None, "last": "",
         "cam": {"on": False, "layout": "full", "corner": "br", "size": 30, "audio": False, "mirror": False, "video": "", "mic": ""}}
 LIVE_PAGES = []
 PASSAGE = {"book": None, "label": "", "verses": [], "qid": None, "ranges": None}
@@ -2081,21 +2083,35 @@ def api_goto(req):
     return {"ok": True}
 
 
+def api_clear(req):
+    """Clear one layer at a time: the words (scripture, lyrics, slides), the background video or picture, the camera, or all of them."""
+    layer = req.get("layer", "text")
+    if layer not in ("text", "media", "cam", "all"):
+        raise ValueError("Unknown layer.")
+    if layer in ("text", "all"):
+        api_display({"mode": "blank"})
+    with LOCK:
+        if layer in ("media", "all"):
+            LIVE["mlay"] = False
+        if layer in ("cam", "all"):
+            LIVE["cam"]["on"] = False
+        bump()
+    return {"ok": True}
+
+
 def api_display(req):
     mode = req.get("mode")
     if mode in ("blank", "black") and QPP[0]:
         QPP[0] = False
         threading.Thread(target=_pp_clear_quiet, daemon=True).start()
     if mode in ("blank", "black"):
-        if LIVE["mode"] in ("scripture", "slide", "media"):
+        if LIVE["mode"] in ("scripture", "slide"):
             LIVE["last"] = LIVE["mode"]
         LIVE.update(mode=mode, qid=LIVE["qid"])
     elif mode == "resume":
         last = LIVE.get("last")
         if last == "slide" and LIVE.get("slide"):
             LIVE.update(mode="slide")
-        elif last == "media" and LIVE.get("media"):
-            LIVE.update(mode="media")
         elif LIVE_PAGES or PASSAGE["verses"]:
             LIVE.update(mode="scripture")
     bump()
@@ -6071,13 +6087,13 @@ def api_restore_dismiss(req):
 
 
 MASTER_POST = {"/api/lookup": api_lookup, "/api/show": api_show, "/api/queue/add": api_queue_add,
-               "/api/queue/edit": api_queue_edit, "/api/step": api_step, "/api/display": api_display,
+               "/api/queue/edit": api_queue_edit, "/api/step": api_step, "/api/display": api_display, "/api/clear": api_clear,
                "/api/scale": api_scale, "/api/settings": api_settings, "/api/goto": api_goto, "/api/pp": api_pp, "/api/search": api_search,
                "/api/board": api_board, "/api/bgvideo": api_bgvideo, "/api/update": api_update, "/api/layout": api_layout, "/api/lt/save": api_lt_save, "/api/lt/delete": api_lt_delete, "/api/lt/show": api_lt_show, "/api/lt/hide": api_lt_hide, "/api/stagemsg": api_stagemsg, "/api/hl": api_hl, "/api/prevscr": api_prevscr, "/api/lt/style": api_lt_style, "/api/heard/act": api_heard_act, "/api/heard/set": api_heard_set, "/api/heard/try": api_heard_try, "/api/heard/clear": api_heard_clear, "/api/tk/save": api_tk_save, "/api/tk/delete": api_tk_delete, "/api/tk/show": api_tk_show, "/api/tk/hide": api_tk_hide, "/api/tk/style": api_tk_style, "/api/media/convert": api_media_convert, "/api/sermon/get": api_sermon_get, "/api/sermon/settings": api_sermon_settings, "/api/sermon/find": api_sermon_find, "/api/sermon/check": api_sermon_check, "/api/sermon/mic": api_sermon_mic, "/api/sermon/clear": api_sermon_clear, "/api/sermon/dismiss": api_sermon_dismiss, "/api/sermon/send": api_sermon_send, "/api/sermon/note": api_sermon_note, "/api/quote/add": api_quote_add, "/api/quote/list": api_quote_list, "/api/quote/edit": api_quote_edit, "/api/quote/show": api_quote_show, "/api/quote/ppclear": api_quote_ppclear, "/api/cam": api_cam, "/api/cam/report": api_cam_report, "/api/song/list": api_song_list, "/api/song/save": api_song_save, "/api/song/delete": api_song_delete, "/api/song/setlist": api_song_setlist, "/api/deck/list": api_deck_list, "/api/deck/save": api_deck_save, "/api/deck/delete": api_deck_delete, "/api/deck/show": api_deck_show, "/api/media/rename": api_media_rename, "/api/media/order": api_media_order, "/api/media/delete": api_media_delete, "/api/media/show": api_media_show, "/api/media/ctl": api_media_ctl, "/api/theme/save": api_theme_save, "/api/theme/delete": api_theme_delete, "/api/plan/clear": api_plan_clear, "/api/plan/preview": api_plan_preview, "/api/plan/apply": api_plan_apply, "/api/bible/set": api_bible_set, "/api/bible/remove": api_bible_remove, "/api/extract": api_extract, "/api/runsheet": api_runsheet,
                "/api/timer": api_timer, "/api/lan": api_lan,
                "/api/preflight": api_preflight, "/api/backup/export": api_backup_export, "/api/backup/import": api_backup_import, "/api/backup/list": api_backup_list,
                "/api/backup/restore": api_backup_restore, "/api/restore/do": api_restore_do, "/api/restore/dismiss": api_restore_dismiss}
-REMOTE_POST = {"/api/prevscr", "/api/pp", "/api/search", "/api/bible/set", "/api/lookup", "/api/show", "/api/queue/add", "/api/queue/edit", "/api/step", "/api/display",
+REMOTE_POST = {"/api/prevscr", "/api/pp", "/api/search", "/api/bible/set", "/api/lookup", "/api/show", "/api/queue/add", "/api/queue/edit", "/api/step", "/api/display", "/api/clear",
                "/api/scale", "/api/timer"}
 REMOTE_GET = {"/remote", "/output", "/stage", "/api/state", "/ping", "/api/chapter", "/api/outputs"}
 
@@ -6798,6 +6814,14 @@ const BUILTIN_THEMES=[{id:'dark',name:'White on black',builtin:1},{id:'navy',nam
  {id:'warm',name:'Warm sunrise',bgType:'gradient',bg:'#3a1c0f',bg2:'#8a3b12',angle:200,color:'#fff4e0',refColor:'#ffd9a0',shadow:true,builtin:1}];
 function themeBgCss(t,mediaUrl){const img=t.bgType==='image'&&t.bgImage&&mediaUrl?'url("'+mediaUrl(t.bgImage)+'") center/cover no-repeat, ':'';return img+(t.bgType==='gradient'?'linear-gradient('+t.angle+'deg,'+t.bg+','+t.bg2+')':t.bg);}
 function themeOf(s){const f=BUILTIN_THEMES.concat(s.themes||[]).find(t=>t.id===s.theme)||BUILTIN_THEMES[0];const t=Object.assign({},THEME_DEF,f);if(f.builtin){t.font=s.font||t.font;t.align=s.align||t.align;}return t;}
+function clrMenu(anchor,send){   /* the small menu next to Clear: take away one layer, or all */
+  let m=document.getElementById('clrMenu');if(m){m.remove();return;}
+  m=document.createElement('div');m.id='clrMenu';m.style.cssText='position:fixed;z-index:99;min-width:170px;background:#1b2130;color:#e8ecf5;border:1px solid #262d3d;border-radius:10px;padding:4px;box-shadow:0 8px 28px rgba(0,0,0,.5);font:14px system-ui,sans-serif';
+  [['text','Clear words'],['media','Clear background'],['cam','Clear camera'],['all','Clear all']].forEach(([l,t])=>{const b=document.createElement('button');b.textContent=t;b.style.cssText='display:block;width:100%;text-align:left;background:none;border:0;color:inherit;font:inherit;padding:9px 12px;border-radius:7px;cursor:pointer';
+    b.onmouseenter=()=>b.style.background='rgba(124,108,240,.28)';b.onmouseleave=()=>b.style.background='none';b.onclick=()=>{m.remove();send(l);};m.appendChild(b);});
+  document.body.appendChild(m);const r=anchor.getBoundingClientRect();m.style.left=Math.max(6,Math.min(innerWidth-m.offsetWidth-6,r.right-m.offsetWidth))+'px';
+  const below=r.bottom+m.offsetHeight+8<innerHeight;m.style.top=(below?r.bottom+4:r.top-m.offsetHeight-4)+'px';
+  setTimeout(()=>document.addEventListener('click',function f(e){if(!m.contains(e.target)){m.remove();document.removeEventListener('click',f);}}),0);}
 function thGeom(el,it){el.style.left=it.x+'%';el.style.top=it.y+'%';el.style.width=it.w+'%';el.style.height=it.h+'%';el.style.transform=it.rot?'rotate('+it.rot+'deg)':'';}
 function thItem(it,mu){
   const d=document.createElement('div');d.className='thi';d.dataset.id=it.id;d.style.cssText='position:absolute;box-sizing:border-box;pointer-events:none;';thGeom(d,it);d.style.opacity=(it.op==null?100:it.op)/100;
@@ -6911,10 +6935,10 @@ body.black{background:#000!important}
 #txt sup{font-size:.55em;opacity:.7;margin-right:.15em;vertical-align:.45em}
 .hl{border-radius:0;padding:0;-webkit-box-decoration-break:clone;box-decoration-break:clone}.vb{margin:0 0 .55em}.vt{font-size:.42em;letter-spacing:.12em;opacity:.65;font-weight:700;margin-bottom:.1em}
 #ref{padding:1vmin 6vmin 4vmin;text-align:right;font-size:max(3.6vmin,18px);font-weight:700;opacity:.85}
-body.vbg #txt,body.vbg #ref{text-shadow:0 .25vmin 1.6vmin rgba(0,0,0,.8),0 0 .6vmin rgba(0,0,0,.6)}
+body.vbg #txt,body.vbg #ref,body.mlay #txt,body.mlay #ref{text-shadow:0 .25vmin 1.6vmin rgba(0,0,0,.8),0 0 .6vmin rgba(0,0,0,.6)}
 #bgv{position:fixed;inset:0;width:100%;height:100%;object-fit:cover;z-index:0;display:none;background:#000;pointer-events:none}
 #dim{position:fixed;inset:0;z-index:0;pointer-events:none}#box,#ref{position:relative;z-index:1}
-#med{position:fixed;inset:0;z-index:5;background:#000;display:none}
+#med{position:fixed;inset:0;z-index:5;background:#000;display:none}#med.bgl{z-index:0}
 #cam{position:fixed;z-index:6;background:#000;display:none;border-radius:1vmin;box-shadow:0 .5vmin 3vmin rgba(0,0,0,.6)}body.black #cam{visibility:hidden}
 __LTCSS__
 body.lower{justify-content:flex-end;--lwb:rgba(8,10,18,calc(var(--lwo,86)/100))}
@@ -6931,7 +6955,7 @@ body.clear{background:transparent!important}body.clear #bgv,body.clear #dim{disp
 #tk.on{display:flex}#tk.b{bottom:0}#tk.t{top:0}#tk span{display:inline-block;will-change:transform;font-size:calc(var(--tkh,7vmin)*.5);line-height:1}
 body.tkb,body.tkt{box-sizing:border-box}body.tkb{padding-bottom:var(--tkh)}body.tkt{padding-top:var(--tkh)}
 body:not(.lower){padding:var(--ay,0px) var(--ar,0px) var(--ab,0px) var(--ax,0px);box-sizing:border-box}body.tkb:not(.lower){padding-bottom:calc(var(--ab,0px) + var(--tkh))}body.tkt:not(.lower){padding-top:calc(var(--ay,0px) + var(--tkh))}
-.thlay{position:fixed;inset:0;pointer-events:none;container-type:size}#thB{z-index:0}#thF{z-index:2}
+.thlay{position:fixed;inset:0;pointer-events:none;container-type:size}#thB{z-index:1}#thF{z-index:2}
 body.lower #thB,body.lower #thF,body.black #thB,body.black #thF,body.clear #thB,body.clear #thF,body.ppmode #thB,body.ppmode #thF,body.ltonly #thB,body.ltonly #thF{display:none!important}
 #box>.thlw{position:absolute;inset:0;pointer-events:none;container-type:size;z-index:0}#box>.thlw.f{z-index:2}#box>#txt{position:relative;z-index:1}
 body.tkb #lt.ltroot:not(.top){bottom:calc(var(--lte,7vmin) + var(--tkh))}body.tkt #lt.ltroot.top{top:calc(var(--lte,7vmin) + var(--tkh))}
@@ -6993,7 +7017,7 @@ async function camSync(c){
   if(!c.on){if(CAMS){stop();camReport(true,'');}v.style.display='none';return;}
   const st=v.style,full=c.layout==='full',cor=c.layout==='corner';
   st.display=c.layout==='audio'?'none':'block';st.transform=c.mirror?'scaleX(-1)':'none';
-  st.inset='auto';st.width=full?'100vw':(c.size||30)+'vw';st.height=full?'100vh':'auto';st.aspectRatio=full?'auto':'16/9';st.objectFit=full?'contain':'cover';st.borderRadius=full?'0':'1vmin';
+  st.zIndex=full?'0':'';st.inset='auto';st.width=full?'100vw':(c.size||30)+'vw';st.height=full?'100vh':'auto';st.aspectRatio=full?'auto':'16/9';st.objectFit=full?'contain':'cover';st.borderRadius=full?'0':'1vmin';
   if(cor){const m='2vmin';if(c.corner[0]==='t')st.top=m;else st.bottom=m;if(c.corner[1]==='l')st.left=m;else st.right=m;}else{st.top=0;st.left=0;}
   const wantV=c.layout!=='audio',wantA=!!c.audio,k=[wantV?c.video:'-',wantA?c.mic:'-',wantV,wantA].join('|');
   v.muted=!wantA;
@@ -7031,7 +7055,7 @@ function render(S){
   const TKO=tkOf(S),tkcls=TKO.on?(TKO.c.pos==='top'?' tkt':' tkb'):'';const k=JSON.stringify([L,sk,innerWidth,innerHeight,tkcls,TKO.h,S.hl]);if(k===key)return;key=k;camSync(L.cam);{const h=$('#pph');if(h)h.style.display='none';}
   LOWERNOW=(L.mode==='scripture'&&s.lay_scr==='lower')||(L.mode==='slide'&&!!L.slide&&!L.slide.media&&String(L.slide.deck||'').startsWith('song:')&&s.lay_sly==='lower');
   const CLRNOW=CLEAR||(OBS&&(L.mode==='blank'||L.mode==='black'||LOWERNOW));   /* one OBS address: see-through when nothing is on, or for a lower third; the theme background only for full-screen content */
-  document.body.className=(L.mode==='black'?'black':'')+(CLRNOW?' clear':'')+(L.mode==='slide'&&L.slide&&L.slide.pp?' ppmode':'')+(LOWERNOW?' lower':'')+(LOWERNOW&&s.lw_pos==='top'?' lwtop':'')+(LOWERNOW&&s.lw_ref_pos==='above'?' refup':'')+tkcls;document.body.style.setProperty('--tkh',(TKO.h)+'vmin');document.body.style.setProperty('--lta',(s.lt&&s.lt.accent)||'#6d5dfc');document.body.style.setProperty('--lwe',(s.lw_edge==null?4:s.lw_edge)+'vmin');document.body.style.setProperty('--lwh',(s.lw_h||20)+'vh');document.body.style.setProperty('--lwo',s.lw_op==null?86:s.lw_op);
+  document.body.className=(L.mode==='black'?'black':'')+(CLRNOW?' clear':'')+(L.mode==='slide'&&L.slide&&L.slide.pp?' ppmode':'')+((L.mlay&&L.media&&L.mode!=='black')||(L.cam&&L.cam.on&&L.cam.layout==='full')?' mlay':'')+(LOWERNOW?' lower':'')+(LOWERNOW&&s.lw_pos==='top'?' lwtop':'')+(LOWERNOW&&s.lw_ref_pos==='above'?' refup':'')+tkcls;document.body.style.setProperty('--tkh',(TKO.h)+'vmin');document.body.style.setProperty('--lta',(s.lt&&s.lt.accent)||'#6d5dfc');document.body.style.setProperty('--lwe',(s.lw_edge==null?4:s.lw_edge)+'vmin');document.body.style.setProperty('--lwh',(s.lw_h||20)+'vh');document.body.style.setProperty('--lwo',s.lw_op==null?86:s.lw_op);
   TH=themeOf(s);applyTheme(TH,{root:document.body,dim:$('#dim'),box,txt,ref,layB:$('#thB'),layF:$('#thF')},'vmin',id=>'/media/'+id+'?t='+T);
   {const mk=f=>{let e=box.querySelector(':scope>.thlw'+(f?'.f':':not(.f)'));if(!e){e=document.createElement('div');e.className='thlw'+(f?' f':'');if(f)box.appendChild(e);else box.insertBefore(e,box.firstChild);}return e;},lb=mk(false),lf=mk(true),mu=id=>'/media/'+id+'?t='+T;
    if(LOWERNOW){thLayers(lb,(TH.lwlayers||[]).filter(i=>i.z!=='front'),mu);thLayers(lf,(TH.lwlayers||[]).filter(i=>i.z==='front'),mu);lb.style.display=lf.style.display='block';}else lb.style.display=lf.style.display='none';}
@@ -7047,7 +7071,8 @@ function render(S){
   if(L.mode==='slide'&&L.slide&&L.slide.pp){hideMedia();txt.innerHTML='';ref.textContent='';let h=$('#pph');if(!h){h=document.createElement('div');h.id='pph';h.style.cssText='position:fixed;inset:0;z-index:3';document.body.appendChild(h);}h.style.display='block';document.body.style.background='#000';$('#dim').style.background='transparent';ppRender(h,L.slide.pp,id=>'/media/'+id+'?t='+T);return;}
   {const h=$('#pph');if(h)h.style.display='none';}
   const pic=L.mode==='slide'&&L.slide&&L.slide.media;
-  if((L.mode==='media'&&L.media)||pic){showMedia(pic?{id:L.slide.media,kind:L.slide.media_kind||'image',fit:'contain',loop:false,muted:true,paused:false,stamp:L.slide.id}:L.media);txt.innerHTML='';ref.textContent='';return;}hideMedia();
+  const mlay=!!(L.mlay&&L.media&&L.mode!=='black');
+  if(pic||mlay){$('#med').classList.toggle('bgl',!pic);showMedia(pic?{id:L.slide.media,kind:L.slide.media_kind||'image',fit:'contain',loop:false,muted:true,paused:false,stamp:L.slide.id}:L.media);if(pic){txt.innerHTML='';ref.textContent='';return;}}else hideMedia();   /* a video or picture from the Media tab is a background layer: words, names and the ticker sit on top */
   if(L.mode==='slide'&&L.slide){const sl=L.slide,B=document.body;
     if(sl.bg&&sl.bg[0]==='#'){B.style.background=sl.bg;$('#dim').style.background='transparent';}
     else if(sl.bg&&sl.bg.startsWith('media:')){B.style.background='url("/media/'+sl.bg.slice(6)+'?t='+T+'") center/cover no-repeat, #000';$('#dim').style.background='rgba(0,0,0,'+(TH.dim||0.35)+')';}
@@ -7107,7 +7132,7 @@ function draw(){
   const L=ST.live||{},q=ST.queue||[];let ref='',body='',k='';
   if(L.mode==='scripture'&&L.text&&L.text.length){ref=L.label||'';body=L.text.map(v=>(L.text.length>1?v.n+' ':'')+v.t).join(' ');}
   else if(L.mode==='slide'&&L.slide){ref=(L.slide.deckname||'')+(L.slide.label?' \u00b7 '+L.slide.label:'');body=L.slide.text||'';}
-  else if(L.mode==='media'&&L.media){ref='Media';body=L.media.name||'';}
+  else if(L.mlay&&L.media){ref='Background';body=L.media.name||'';}
   else if(L.mode==='black'){body='';}
   const t=$('#txt');k=ref+'|'+body;
   if(body){t.className='';if(k!==LASTK){t.textContent=body;$('#ref').textContent=ref;LASTK=k;requestAnimationFrame(fit);}}
@@ -7141,7 +7166,7 @@ button.p{background:#6d4bb5}button.big{font-size:20px;padding:22px 10px}
 <div id="now"><small>On screen</small><b id="nl">Nothing</b><small id="np"></small></div>
 <div class="g"><button class="big" id="prev">&laquo; Back</button><button class="p big" id="next">Next verse &raquo;</button></div>
 <div class="g"><button id="iprev">&uarr; Previous item</button><button id="inext">Next item &darr;</button></div>
-<div class="g3"><button id="clear">Clear</button><button id="black">Black</button><button id="resume">Show again</button></div>
+<div class="g3"><button id="clear" title="Clear the words. The background stays.">Clear</button><button id="black">Black</button><button id="resume">Show again</button></div><div class="g"><button id="clearMore">Clear more &#9662;</button><span></span></div>
 <div class="g"><button id="prevScr">&#8630; Previous scripture</button><span></span></div>
 <div class="g3"><button id="ppprev">PP &laquo; Slide</button><button class="p" id="ppnext">PP Slide &raquo;</button><button id="ppclr">PP Clear</button></div>
 <div class="g3"><button id="sg1">Stage: 5 min</button><button id="sg2">Stage: 1 min</button><button id="sg3">Stage: Wrap up</button></div>
@@ -7164,7 +7189,7 @@ $('#q').onkeydown=e=>{if(e.key==='Enter')$('#show').click();};
 $('#next').onclick=()=>go('/api/step',{what:'next'});$('#prev').onclick=()=>go('/api/step',{what:'prev'});
 $('#inext').onclick=()=>go('/api/step',{what:'item+'});$('#iprev').onclick=()=>go('/api/step',{what:'item-'});
 $('#rver').onchange=e=>go('/api/bible/set',{active:e.target.value});
-$('#prevScr').onclick=()=>go('/api/prevscr',{});$('#clear').onclick=()=>go('/api/display',{mode:'blank'});$('#black').onclick=()=>go('/api/display',{mode:'black'});$('#resume').onclick=()=>go('/api/display',{mode:'resume'});
+$('#prevScr').onclick=()=>go('/api/prevscr',{});$('#clear').onclick=()=>go('/api/display',{mode:'blank'});$('#clearMore').onclick=e=>clrMenu(e.currentTarget,l=>go('/api/clear',{layer:l}));$('#black').onclick=()=>go('/api/display',{mode:'black'});$('#resume').onclick=()=>go('/api/display',{mode:'resume'});
 $('#ppprev').onclick=()=>go('/api/pp',{a:'prev'});$('#ppnext').onclick=()=>go('/api/pp',{a:'next'});$('#ppclr').onclick=()=>go('/api/pp',{a:'clear_all'});
 $('#sg1').onclick=()=>go('/api/pp',{a:'stage_msg',text:'5 minutes left'});$('#sg2').onclick=()=>go('/api/pp',{a:'stage_msg',text:'1 minute left'});$('#sg3').onclick=()=>go('/api/pp',{a:'stage_msg',text:'Please wrap up'});$('#sgh').onclick=()=>go('/api/pp',{a:'stage_hide'});
 $('#tnext').onclick=()=>go('/api/timer',{cmd:'next'});$('#tex').onclick=()=>go('/api/timer',{cmd:'extend',sec:60});
@@ -7173,7 +7198,7 @@ function draw(){if(!ST)return;const I=timerInfo(ST,nowMs());
   $('#tt').textContent=I.cur.title;$('#tc').textContent=fmtDur(I.remaining);$('#tc').style.color=I.remaining<0?'#ff6b61':(I.remaining<60?'#f0c35a':'#5fd09a');
   $('#ts').textContent=behindText(I.behind)+(I.next?' \u00b7 next: '+I.next.title:'');}
 function render(S){
-  const L=S.live;$('#nl').textContent=L.mode==='scripture'?L.label:(L.mode==='media'&&L.media?'Media: '+L.media.name:(L.mode==='slide'&&L.slide?'Slide '+(L.slide.idx+1)+'/'+L.slide.n+' \u00b7 '+L.slide.deckname:(L.mode==='black'?'Black screen':'Cleared')));
+  const L=S.live;$('#nl').textContent=L.mode==='scripture'?L.label:(L.mlay&&L.media&&L.mode==='blank'?'Background: '+L.media.name:(L.mode==='slide'&&L.slide?'Slide '+(L.slide.idx+1)+'/'+L.slide.n+' \u00b7 '+L.slide.deckname:(L.mode==='black'?'Black screen':'Cleared')));
   $('#np').textContent=L.mode==='scripture'&&L.pagecount>1?('part '+(L.page+1)+' of '+L.pagecount):'';
   $('#queue').innerHTML=S.queue.map(q=>`<div class="q"><span>${esc(q.label)}${q.id===L.qid?' \u25b6':''}</span><button data-s="${q.id}">Show</button><button data-r="${q.id}">\u2715</button></div>`).join('');
   $$('#queue [data-s]').forEach(b=>b.onclick=()=>go('/api/show',{qid:+b.dataset.s}));
@@ -7556,6 +7581,10 @@ button{font:inherit;color:inherit;cursor:pointer}
 #thTxtL{position:relative;z-index:1;color:#fff;font-size:34cqh;text-align:center;padding:0 3cqw;line-height:1.2}
 .thprops{display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px 10px;margin-top:8px}.thprops .wide{grid-column:1/-1}.thprops .w2{grid-column:span 2}
 .thprops label.l{display:block;margin:0 0 2px}.thprops input[type=number],.thprops input[type=text],.thprops select,.thprops textarea{width:100%;box-sizing:border-box}.thprops input[type=color]{width:100%;height:30px;padding:0;border:1px solid var(--line);border-radius:8px;background:transparent}.thprops input[type=range]{width:100%}
+.pvrow{display:flex;gap:8px;align-items:flex-start}.pvrow .scrwrap{flex:1 1 0;min-width:0;width:auto}.icbar{display:flex;flex-direction:column;gap:4px;align-items:center;flex:none}.icsep{display:none}.icbar.h{flex-direction:row;justify-content:flex-end;margin:6px 0 0}.icbar.h .icbtn:hover::after{right:0;top:auto;bottom:calc(100% + 8px);transform:none}
+.btn.icbtn{position:relative;width:32px;height:34px;padding:0;display:inline-flex;align-items:center;justify-content:center}.btn.icbtn svg{flex:none}.btn.icbtn.sm9{width:32px;height:20px}.btn.icbtn.live{background:var(--acc,#7c5cff);color:#fff}
+.icbtn:hover::after{content:attr(data-tip);position:absolute;right:calc(100% + 8px);top:50%;transform:translateY(-50%);white-space:normal;width:max-content;max-width:200px;text-align:left;background:#000;color:#fff;font-size:12px;font-weight:500;line-height:1.35;padding:5px 9px;border-radius:7px;z-index:60;pointer-events:none;box-shadow:0 4px 14px rgba(0,0,0,.5)}
+.splitb{display:inline-flex;flex-direction:column}.splitb .btn:first-child{border-bottom-left-radius:0;border-bottom-right-radius:0}.splitb .btn:last-child{border-top-left-radius:0;border-top-right-radius:0;margin-top:-1px;padding:0}
 .thitem{display:flex;align-items:center;gap:6px;padding:5px 8px;border-radius:8px;cursor:pointer}.thitem.cur{background:rgba(124,108,240,.28)}.thitem small{opacity:.65}.thitem button{padding:1px 6px}
 .thform{display:grid;grid-template-columns:1fr 1fr;gap:8px 14px;margin-top:12px;max-height:34vh;overflow:auto;padding-right:6px}
 .thform label.l{display:block;margin-bottom:2px}.thform input[type=color]{width:100%;height:32px;padding:0;border:1px solid var(--line);border-radius:8px;background:transparent}
@@ -7983,7 +8012,7 @@ dialog::backdrop{background:rgba(6,7,9,.66);backdrop-filter:blur(2px)}
  </div></section></div></div></div>
 <div class="view hide" id="v-med"><div class="cols2 med"><div class="col"><section class="panel grow"><div class="ph"><h2>Pictures and videos</h2></div><div class="pb">
  <div class="row"><input type="file" id="medFile" multiple accept="image/*,video/mp4,video/webm,.m4v,.ogv"><span id="medBusy" class="kbd"></span></div>
- <div class="row" style="margin-top:10px"><button class="btn" id="medHide">Hide (blank screen)</button>
+ <div class="row" style="margin-top:6px"><button class="btn" id="medHide">Remove from screen</button>
   <label class="kbd">Size <select id="medFit" class="sel"><option value="contain">Fit inside the screen</option><option value="cover">Fill the screen</option></select></label>
   <span id="medVid" class="row" style="display:none"><button class="btn sm" id="medPause">Pause</button><button class="btn sm" id="medRestart">Restart</button><label class="kbd"><input type="checkbox" id="medLoop"> repeat</label><label class="kbd"><input type="checkbox" id="medSound" checked> sound</label></span><span id="medMsg" class="kbd"></span></div>
  <div class="bgvbox"><b>Video behind the words</b><span class="kbd">A looping video that plays behind scripture and song lyrics on our own Output screen. (It is not sent to ProPresenter.)</span>
@@ -7997,7 +8026,9 @@ dialog::backdrop{background:rgba(6,7,9,.66);backdrop-filter:blur(2px)}
 <div class="gut" data-g="sb" title="Drag to make the Live output wider or narrower"></div>
 <aside id="liveSide"><section class="panel grow livep"><div class="ph"><h2>Live output</h2>
     <div class="seg" id="seg"><button id="vOne">One verse</button><button id="vMany">Several verses</button></div></div><div class="pb">
-   <div class="scrwrap"><div class="badge" id="badge"><i></i><span id="badgeT">CLEARED</span></div><div class="screen"><iframe id="pvf"></iframe></div></div>
+   <div class="pvrow"><div class="scrwrap"><div class="badge" id="badge"><i></i><span id="badgeT">CLEARED</span></div><div class="screen"><iframe id="pvf"></iframe></div></div>
+   <div class="icbar"><span class="splitb"><button class="btn icbtn" id="clear" data-tip="Clear words (scripture, lyrics, slide). Background and camera stay" aria-label="Clear words"><svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20H9l-5-5a2 2 0 0 1 0-2.8l8.5-8.5a2 2 0 0 1 2.8 0l5 5a2 2 0 0 1 0 2.8L12 20"/><path d="M8 10l6 6"/></svg></button><button class="btn icbtn sm9" id="clearMore" data-tip="More: clear background, camera or everything" aria-label="More clear options"><svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg></button></span><button class="btn icbtn" id="black" data-tip="Black screen (B)" aria-label="Black screen"><svg viewBox="0 0 24 24" width="19" height="19" fill="currentColor"><rect x="3" y="5" width="18" height="14" rx="2.5"/></svg></button><button class="btn icbtn" id="resume" data-tip="Show again" aria-label="Show again"><svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg></button><button class="btn icbtn" id="prevScr" data-tip="Previous scripture" aria-label="Previous scripture"><svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14L4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/></svg></button><button class="btn icbtn" id="follow" data-tip="Follow reading: off. Moves to the next verse as the minister reads it (needs Listen on)" aria-label="Follow reading"><svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 10v4M8 6v12M12 3v18M16 8v8M20 11v2"/></svg></button></div></div>
+   <div class="icbar h"><button class="btn icbtn" id="iprev" data-tip="Previous queue item" aria-label="Previous queue item"><svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 15l6-6 6 6"/></svg></button><button class="btn icbtn" id="inext" data-tip="Next queue item" aria-label="Next queue item"><svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg></button><button class="btn icbtn" id="smaller" data-tip="Smaller text" aria-label="Smaller text"><b style="font-size:12px">A&minus;</b></button><button class="btn icbtn" id="bigger" data-tip="Bigger text" aria-label="Bigger text"><b style="font-size:15px">A+</b></button></div>
    <div id="camPill" class="hide camline"><span>&#127909; Camera is on the screen</span><button class="btn sm" id="camPillOff">Take off</button></div>
    <div class="where"><b id="wLab">&mdash;</b><span id="wSub"></span></div>
    <div class="row" style="margin-top:8px"><span class="kbd">Show scripture on</span><div class="seg" id="routeSeg"><button id="rOwn">Our screen</button><button id="rPP">ProPresenter</button><button id="rBoth">Both</button></div></div>
@@ -8006,9 +8037,6 @@ dialog::backdrop{background:rgba(6,7,9,.66);backdrop-filter:blur(2px)}
    <div id="ppRouteErr" class="msg hide" style="margin-top:6px;font-size:13px"></div>
    <div class="row hide" id="verRow" style="margin-top:8px"><span class="kbd">Bible version</span><select id="verSel" class="sel"></select><span class="kbd">Compare with</span><select id="cmpSel" class="sel"></select></div>
    <div class="navrow"><button class="btn big" id="prev">&#8249; Back</button><button class="btn big pri" id="next">Next verse &#8250;</button></div>
-   <div class="row"><button class="btn" id="clear">Clear</button><button class="btn" id="black">Black</button><button class="btn" id="resume">Show again</button><button class="btn" id="follow" title="When the minister reads the next verse, move to it. Needs Listen to be on in the Sermon tab.">Follow reading: off</button><button class="btn" id="prevScr" title="Bring back the scripture that was on screen before this one">&#8630; Previous scripture</button>
-    <span style="flex:1"></span><button class="btn sm" id="iprev" title="Previous queue item">&#8593; Item</button><button class="btn sm" id="inext" title="Next queue item">&#8595; Item</button>
-    <button class="btn sm" id="smaller">A&minus;</button><button class="btn sm" id="bigger">A+</button></div>
    <details class="keys" id="hlD"><summary>Highlight words on the screen</summary><div class="kbd" style="margin:6px 0">Pick a colour, then tap the words you want highlighted. Only the words you tap are highlighted. Tap a highlighted word again to remove it (tap with another colour to change its colour).</div>
     <div class="row" id="hlSw" style="gap:8px;margin:4px 0 8px;align-items:center"></div>
     <div id="hlWords" style="line-height:2.1;font-size:15px"></div><div class="row" style="margin-top:6px"><button class="btn sm" id="hlClr">Clear highlights</button></div></details>
@@ -8087,7 +8115,7 @@ document.addEventListener('input',e=>{if(e.target&&e.target.id==='hlCustom'){HLC
 function hlTxt(c){const n=parseInt(c.slice(1),16),r=n>>16&255,g=n>>8&255,b=n&255;return (0.299*r+0.587*g+0.114*b)>150?'#111':'#fff';}
 $('#hlWords').onclick=e=>{const sp=e.target.closest('.hlw');if(!sp||!sp.dataset.p)return;const m=new Map($('#hlWords')._act||[]);const p=sp.dataset.p;if(m.get(p)===HLC)m.delete(p);else m.set(p,HLC);api('/api/hl',{hl:[...m]});};
 $('#hlClr').onclick=()=>api('/api/hl',{hl:[]});hlSwatches();
-$('#prevScr').onclick=()=>api('/api/prevscr',{}).then(r=>{if(r&&!r.ok&&typeof toast==='function')toast(r.error);});$('#clear').onclick=()=>api('/api/display',{mode:'blank'});$('#black').onclick=()=>api('/api/display',{mode:'black'});$('#resume').onclick=()=>api('/api/display',{mode:'resume'});
+$('#prevScr').onclick=()=>api('/api/prevscr',{}).then(r=>{if(r&&!r.ok&&typeof toast==='function')toast(r.error);});$('#clear').onclick=()=>api('/api/display',{mode:'blank'});$('#clearMore').onclick=e=>clrMenu(e.currentTarget,l=>api('/api/clear',{layer:l}));$('#black').onclick=()=>api('/api/display',{mode:'black'});$('#resume').onclick=()=>api('/api/display',{mode:'resume'});
 $('#bigger').onclick=()=>api('/api/scale',{delta:.1});$('#smaller').onclick=()=>api('/api/scale',{delta:-.1});
 $('#vOne').onclick=()=>api('/api/settings',{view:'verse'});$('#vMany').onclick=()=>api('/api/settings',{view:'group'});
 addEventListener('keydown',e=>{
@@ -8651,7 +8679,7 @@ const NEEDCONV=!document.createElement('video').canPlayType('video/mp4; codecs="
 const medList=()=>(ST&&ST.settings.media)||[];
 const medUnplayable=m=>m.kind==='video'&&NEEDCONV&&m.ext!=='.webm';
 function convText(m){if(m.conv==='queued')return 'Waiting to convert\u2026';if(m.conv==='running')return 'Converting '+(m.pct||0)+'%';if(m.conv==='failed')return "Couldn't convert";return medUnplayable(m)?"Can't play here":'';}
-const medLive=()=>ST&&ST.live.mode==='media'&&ST.live.media?ST.live.media:null;
+const medLive=()=>ST&&ST.live.mlay&&ST.live.media?ST.live.media:null;
 let MDRAG=null;
 async function medMove(from,to){const ids=medList().map(m=>m.id),fi=ids.indexOf(from),ti=ids.indexOf(to);if(fi<0||ti<0)return;ids.splice(fi,1);ids.splice(ti,0,from);await api('/api/media/order',{ids});}
 function medRender(force){
@@ -8680,7 +8708,7 @@ async function medAct(a,id){const m=medList().find(x=>x.id===id);if(!m)return;
   if(a==='ren'){const n=prompt('New name',m.name);if(n)await api('/api/media/rename',{id,name:n});}
   else if(a==='del'){if(confirm('Delete "'+m.name+'" from the library?')){await api('/api/media/delete',{id});MSEL=null;}}
   else{const r=await api('/api/board',{op:'get'});const x=await api('/api/board',{op:'save',tiles:(r.tiles||[]).concat([{label:m.name,action:{type:'app_media',id,name:m.name,loop:$('#medLoop').checked}}])});$('#medMsg').textContent=x.ok?'Pinned "'+m.name+'" to the Board.':x.error;}}
-$('#medHide').onclick=()=>api('/api/display',{mode:'blank'});
+$('#medHide').onclick=()=>api('/api/clear',{layer:'media'});
 function medConvInfo(){const box=$('#medConv');if(!box||!ST)return;const L=medList(),work=L.filter(m=>m.conv==='running'||m.conv==='queued'),bad=L.filter(m=>medUnplayable(m)&&!m.conv),fail=L.filter(m=>m.conv==='failed');
   let t='';if(work.length)t='Converting '+work.length+' video'+(work.length>1?'s':'')+' so this window can play '+(work.length>1?'them':'it')+'. It takes about as long as the video lasts. You can keep working.';
   else if(bad.length)t=bad.length+' video'+(bad.length>1?'s':'')+" can't play in this window yet. "+(ST.ffok?'<button class="btn sm pri" id="medConvGo">Convert '+(bad.length>1?'them':'it')+'</button>':'The video converter (ffmpeg) was not found, so they cannot be converted. Install ffmpeg, or start the app with the "browser window" shortcut.');
@@ -9062,7 +9090,7 @@ function drawHeard(S){
       bar.innerHTML=fresh.map(e=>'<div class="hr"><span class="grow">&#127911; The preacher said <b>'+esc(e.label)+'</b>, so it is now on the Output screen.</span><button class="btn sm" data-hid="'+e.id+'" data-ha="blank">Blank the screen</button><button class="btn sm" data-hid="'+e.id+'" data-ha="ok">OK</button></div>').join('')+
         ask.map(e=>'<div class="hr"><span class="grow">&#127911; '+(e.kind==='text'?'That sounded like':'Heard')+' <b>'+esc(e.label)+'</b>'+(e.text?' <q>'+hrQ(e.text)+'</q>':'')+'</span>'+hrBtns(e)+'</div>').join('');}}
   if(!$('#hrList'))return;const ae=document.activeElement&&document.activeElement.id;
-  {const fb=$('#follow');if(fb){const on=sk.autoadv==='on';fb.textContent='Follow reading: '+(on?'on':'off');fb.classList.toggle('live',on);}}
+  {const fb=$('#follow');if(fb){const on=sk.autoadv==='on';fb.dataset.tip='Follow reading: '+(on?'on':'off')+'. Moves to the next verse as the minister reads it (needs Listen on)';fb.classList.toggle('live',on);}}
   if(ae!=='hrRef')$('#hrRef').value=sk.hear_ref||'auto';if(ae!=='hrTxt')$('#hrTxt').value=sk.hear_txt||'ask';
   const k2=JSON.stringify(hs.map(e=>[e.id,e.state]));if(k2===HRK)return;HRK=k2;
   const st={opened:'Opened on screen',shown:'Shown',queued:'In your queue',ignored:'Ignored',ask:'Waiting for you'};
@@ -9139,7 +9167,7 @@ function render(S){
   $('#bibcard').classList.toggle('hide',S.bible.loaded);drawVerSel(S);if($('#setd').open)drawVersions(S);
   $('#vOne').classList.toggle('on',S.settings.view!=='group');$('#vMany').classList.toggle('on',S.settings.view==='group');
   $('#next').textContent=S.live.mode==='slide'?'Next slide \u203a':S.settings.view==='group'?'Next screen \u203a':'Next verse \u203a';
-  const showing=L.mode==='scripture',isMedia=L.mode==='media'&&!!L.media,isSlide=L.mode==='slide'&&!!L.slide;
+  const showing=L.mode==='scripture',isMedia=!!(L.mlay&&L.media)&&!showing&&L.mode!=='slide',isSlide=L.mode==='slide'&&!!L.slide;
   $('#badge').classList.toggle('on',showing||isMedia||isSlide);$('.livep').classList.toggle('onair',showing||isMedia||isSlide);$('#badgeT').textContent=(showing||isMedia||isSlide)?'LIVE':(L.mode==='black'?'BLACK':'CLEARED');
   const multiV=(S.bible.versions||[]).length>1&&S.settings.show_version!==false;
   $('#wLab').textContent=isSlide?L.slide.deckname:isMedia?L.media.name:(showing?L.label+(L.ver2?'  \u00b7 '+L.ver+' / '+L.ver2:(multiV&&L.ver?'  \u00b7 '+L.ver:'')):'\u2014');
@@ -9152,7 +9180,7 @@ function render(S){
   $$('#queue [data-u]').forEach(b=>b.onclick=e=>{e.stopPropagation();api('/api/queue/edit',{cmd:'up',id:+b.dataset.u});});
   $$('#queue [data-d]').forEach(b=>b.onclick=e=>{e.stopPropagation();api('/api/queue/edit',{cmd:'down',id:+b.dataset.d});});
   $$('#queue [data-r]').forEach(b=>b.onclick=e=>{e.stopPropagation();api('/api/queue/edit',{cmd:'remove',id:+b.dataset.r});});
-  {const b=$('#prevScr'),h=(S.hist||[])[0];if(b){b.disabled=!h;b.title=h?('Bring back '+h.label):'No earlier scripture yet';}}
+  {const b=$('#prevScr'),h=(S.hist||[])[0];if(b){b.disabled=!h;b.dataset.tip=h?('Previous scripture: bring back '+h.label):'Previous scripture (none yet)';}}
   {const L=S.live,box=$('#hlWords');if(box){const ok=L.mode==='scripture'&&L.text&&L.text.length;$('#hlD').style.display=ok?'':'none';
     if(ok){const key=L.label+'|'+L.ver+'|'+(L.page||0),act=(S.hl&&S.hl.key===key)?S.hl.w:[],txt=L.text.map(v=>v.t).join(' '),sig=key+'|'+JSON.stringify(act)+'|'+txt.length;if(!$('#hlSw').children.length)hlSwatches();
       if(sig!==HLSIG){HLSIG=sig;const m=new Map(act);
