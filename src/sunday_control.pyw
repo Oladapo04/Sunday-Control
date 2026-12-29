@@ -49,7 +49,7 @@ import urllib.parse
 import urllib.request
 from urllib.parse import parse_qs, quote, urlparse
 
-APP_VERSION = "1.5.9"
+APP_VERSION = "1.5.9.1"
 def _data_root():
     """Where the app keeps its files: %APPDATA% on Windows, Application Support on a Mac, ~/.config on Linux."""
     if os.environ.get("APPDATA"):
@@ -7568,6 +7568,10 @@ button{font:inherit;color:inherit;cursor:pointer}
 .medc .cvb{position:absolute;left:6px;bottom:24px;background:#b8612a;color:#fff;font-size:11px;font-weight:600;padding:2px 7px;border-radius:6px}.medc .cvb.work{background:#3b6fd4}
 .bgvbox{border:1px solid var(--line);border-radius:12px;padding:10px 12px;margin:12px 0;background:rgba(124,92,255,.06)}.bgvbox b{display:block;margin-bottom:2px}.bgvbox.bad{border-color:#b8612a;background:rgba(184,97,42,.1)}
 .medc .kd{position:absolute;top:6px;right:6px;background:rgba(0,0,0,.65);color:#fff;font-size:10px;padding:2px 6px;border-radius:6px}
+#set-thm:not(.hide){display:flex;flex-direction:column;overflow:hidden!important}#set-thm>.thgrid{flex:1 1 auto;min-height:0}
+.thgrid{display:grid;grid-template-columns:176px minmax(300px,1.5fr) minmax(280px,1fr);gap:14px}.thgrid>div{min-height:0;overflow:auto;padding-right:4px}
+.thcA .plist{max-height:none}.thcC .thform{max-height:none;overflow:visible;padding-right:0;grid-template-columns:1fr 1fr;margin-top:10px}.thcC .thprops{grid-template-columns:1fr 1fr}.thcC .thprops .w2{grid-column:1/-1}
+@media(max-width:1100px){#set-thm:not(.hide){overflow:auto!important}.thgrid{grid-template-columns:1fr;display:block}.thgrid>div{overflow:visible;margin-bottom:12px}}
 .thprev{position:relative;aspect-ratio:16/9;container-type:size;overflow:hidden;display:flex;flex-direction:column;border-radius:10px;border:1px solid var(--line)}
 .thprev #thDim{position:absolute;inset:0}.thprev #thBox,.thprev #thRef{position:relative}.thprev #thBox{flex:1;min-height:0;display:flex;justify-content:center}
 .thprev #thIn{position:absolute;inset:0;z-index:1;display:flex;flex-direction:column;box-sizing:border-box;padding:var(--ay,0px) var(--ar,0px) var(--ab,0px) var(--ax,0px)}
@@ -7654,7 +7658,7 @@ input[type=file]{color:var(--mut);font-size:13px}input[type=file]::file-selector
 @media(max-width:1500px){.maintabs>button:not(.on) span{display:none}.maintabs>button{padding:0 11px!important}.maintabs .acts #setbtn span{display:none}}
 /* the play-order chips are only needed while editing a song */
 #v-lyr:not(.edit) .row:has(#lyChips){display:none}
-#setd[open]{display:flex;flex-direction:column;height:min(680px,92vh)}
+#setd[open]{display:flex;flex-direction:column;height:min(680px,92vh)}#setd.wide{width:min(1280px,96vw)!important;max-width:96vw!important;height:min(780px,94vh)!important}
 #setd>div[id^="set-"]{flex:1 1 auto;min-height:0;overflow:auto;padding-right:6px}
 #setd>.row:last-child{flex:none;padding-top:12px;border-top:1px solid var(--line);margin-top:10px!important}
 /* panels */
@@ -7886,17 +7890,17 @@ dialog::backdrop{background:rgba(6,7,9,.66);backdrop-filter:blur(2px)}
    <div class="row"><input type="text" id="ltUrl" class="lyrform-in" style="flex:1;min-width:0" readonly><button class="btn sm" id="ltCopy">Copy</button></div>
 
 </div><div id="set-thm" class="hide">
- <p class="kbd" style="margin:6px 0">Design how scripture looks on the Output screen. Pick a theme on the left, change it on the right and watch the preview. (When scripture goes to ProPresenter, ProPresenter&rsquo;s own message design is used instead.)</p>
- <div style="display:grid;grid-template-columns:230px 1fr;gap:14px"><div><div class="plist" id="thList" style="max-height:52vh;overflow:auto"></div><div class="row" style="margin-top:8px"><button class="btn sm" id="thNew">+ New theme</button></div></div>
-  <div><div style="position:sticky;top:0;z-index:7;background:var(--panel,#16161d);padding:2px 0 8px"><div class="row" style="margin-bottom:6px;align-items:center"><span class="kbd">Design for</span><div class="seg" id="thMode"><button data-m="full" class="on">Full screen</button><button data-m="lw">Lower third bar</button></div></div>
+ <p class="kbd" style="margin:6px 0">Pick a theme on the left, design it on the preview in the middle, and fine-tune it on the right. (When scripture goes to ProPresenter, ProPresenter&rsquo;s own message design is used instead.)</p>
+ <div class="thgrid"><div class="thcA"><div class="plist" id="thList"></div><div class="row" style="margin-top:8px"><button class="btn sm" id="thNew">+ New theme</button></div></div>
+  <div class="thcB"><div><div class="row" style="margin-bottom:6px;align-items:center"><span class="kbd">Design for</span><div class="seg" id="thMode"><button data-m="full" class="on">Full screen</button><button data-m="lw">Lower third bar</button></div></div>
    <div class="thprev" id="thPrev"><div id="thDim"></div><div id="thLB" class="thlay2" style="z-index:0"></div><div id="thIn"><div id="thBox"><div id="thTxt" style="width:100%">For God so loved the world, that He gave His only begotten Son, that whoever believes in Him should not perish but have everlasting life.</div></div><div id="thRef">John 3:16</div></div><div id="thLF" class="thlay2" style="z-index:2"></div><div class="thcv" id="thCv"></div></div>
    <div class="thprevl hide" id="thPrevL"><div id="thLBl" class="thlay2" style="z-index:0"></div><div id="thTxtL">For God so loved the world, that He gave His only begotten Son.</div><div id="thLFl" class="thlay2" style="z-index:2"></div><div class="thcv" id="thCvL"></div></div></div>
    <details class="keys" id="thDes" open><summary>Shapes, text, pictures and videos</summary>
     <div class="kbd" style="margin:6px 0">Add items, then drag them on the preview. Drag the corners to resize. Each item can sit behind or in front of the words.</div>
     <div class="row" id="thTools"><button class="btn sm" data-add="shape">+ Shape</button><button class="btn sm" data-add="text">+ Text</button><button class="btn sm" data-add="pic">+ Picture</button><button class="btn sm" data-add="vid">+ Video</button><button class="btn sm" id="thAreaBtn" title="Move and resize the area where the verse and its reference appear">Verse area</button></div>
-    <div id="thItems" class="plist" style="margin-top:8px;max-height:22vh;overflow:auto"></div><div id="thProps" class="thprops"></div></details>
-   <div class="row" style="margin-top:10px"><button class="btn pri" id="thUse" title="Put this theme on the Output screen">Use this theme</button><button class="btn sm" id="thCopy">Make a copy to edit</button><button class="btn sm" id="thDel">Delete</button><span id="thMsg" class="kbd"></span></div>
-   <div class="thform" id="thForm"></div></div></div></div>
+    <div id="thItems" class="plist" style="margin-top:8px;max-height:22vh;overflow:auto"></div></details></div>
+  <div class="thcC"><div class="row"><button class="btn pri" id="thUse" title="Put this theme on the Output screen">Use this theme</button><button class="btn sm" id="thCopy">Make a copy to edit</button><button class="btn sm" id="thDel">Delete</button><span id="thMsg" class="kbd"></span></div>
+   <div id="thProps" class="thprops"></div><div class="thform" id="thForm"></div></div></div></div>
  <div class="row" style="margin-top:14px;justify-content:flex-end"><button class="btn pri" id="s-save">Save</button><button class="btn" id="s-close">Close</button></div></dialog>
 
 <dialog id="rsd"><h2>Order of service</h2>
@@ -8159,7 +8163,7 @@ $('#setbtn').onclick=()=>{const s=ST.settings;$('#s-theme').innerHTML=allThemes(
 $('#s-close').onclick=()=>$('#setd').close();
 function openSet(t){$('#setbtn').click();setTab(t);}
 $('#smOpenSet').onclick=()=>openSet('sm');$('#ltOpenSet').onclick=()=>openSet('lt');
-function setTab(t){$$('#setTabs button').forEach(b=>b.classList.toggle('on',b.dataset.s===t));$('#set-gen').classList.toggle('hide',t!=='gen');$('#set-str').classList.toggle('hide',t!=='str');$('#set-bib').classList.toggle('hide',t!=='bib');$('#set-thm').classList.toggle('hide',t!=='thm');$('#set-lt').classList.toggle('hide',t!=='lt');$('#set-sm').classList.toggle('hide',t!=='sm');$('#setd').style.maxWidth=t==='thm'?'1040px':'';$('#setd').style.height=t==='thm'?'min(860px,94vh)':'';if(t==='thm')thPick(ST.settings.theme);if(t==='sm')smLoad();$('#set-bk').classList.toggle('hide',t!=='bk');if(t==='bk')bkLoad();if(t==='lt')setTimeout(ltPrev,80);}
+function setTab(t){$('#setd').classList.toggle('wide',t==='thm');$$('#setTabs button').forEach(b=>b.classList.toggle('on',b.dataset.s===t));$('#set-gen').classList.toggle('hide',t!=='gen');$('#set-str').classList.toggle('hide',t!=='str');$('#set-bib').classList.toggle('hide',t!=='bib');$('#set-thm').classList.toggle('hide',t!=='thm');$('#set-lt').classList.toggle('hide',t!=='lt');$('#set-sm').classList.toggle('hide',t!=='sm');$('#setd').style.maxWidth=t==='thm'?'1040px':'';$('#setd').style.height=t==='thm'?'min(860px,94vh)':'';if(t==='thm')thPick(ST.settings.theme);if(t==='sm')smLoad();$('#set-bk').classList.toggle('hide',t!=='bk');if(t==='bk')bkLoad();if(t==='lt')setTimeout(ltPrev,80);}
 $$('#setTabs button').forEach(b=>b.onclick=()=>setTab(b.dataset.s));
 $('#s-theme').onchange=()=>{$('#s-theme').dataset.t='1';};
 $('#s-save').onclick=async()=>{const th=$('#s-theme');const pl={font:$('#s-font').value,align:$('#s-align').value,maxch:+$('#s-maxch').value||520,lt_maxch:+$('#s-ltmax').value||200,vnums:$('#s-vnums').checked,show_version:$('#s-showver').checked,splash:$('#s-splash').checked};if(th.dataset.t==='1'&&th.value)pl.theme=th.value;await api('/api/settings',pl);$('#setd').close();};
