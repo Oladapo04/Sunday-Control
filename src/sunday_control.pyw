@@ -49,7 +49,7 @@ import urllib.parse
 import urllib.request
 from urllib.parse import parse_qs, quote, urlparse
 
-APP_VERSION = "1.5.7"
+APP_VERSION = "1.5.8"
 def _data_root():
     """Where the app keeps its files: %APPDATA% on Windows, Application Support on a Mac, ~/.config on Linux."""
     if os.environ.get("APPDATA"):
@@ -1218,6 +1218,49 @@ _THEME_ENUMS = {"bgType": ("color", "gradient", "image"), "align": ("left", "cen
 _THEME_BOOLS = ("italic", "caps", "shadow", "refShow")
 
 
+def _num(v, lo, hi, d=0.0):
+    try:
+        return max(lo, min(hi, float(v)))
+    except (TypeError, ValueError):
+        return d
+
+
+def _clean_layers(lst):
+    """Shapes, text, pictures and videos that a theme draws behind or in front of the words."""
+    out = []
+    for it in (lst if isinstance(lst, list) else [])[:40]:
+        if not isinstance(it, dict) or it.get("k") not in ("shape", "text", "pic", "vid"):
+            continue
+        o = {"id": re.sub(r"[^a-z0-9]", "", str(it.get("id") or ""))[:12] or uuid.uuid4().hex[:8], "k": it["k"],
+             "x": _num(it.get("x"), -50, 150, 10), "y": _num(it.get("y"), -50, 150, 10),
+             "w": _num(it.get("w"), 1, 200, 30), "h": _num(it.get("h"), 1, 200, 20),
+             "rot": _num(it.get("rot"), -180, 180), "op": _num(it.get("op", 100), 0, 100, 100),
+             "z": "front" if it.get("z") == "front" else "back"}
+        hexre = r"^#[0-9a-fA-F]{6}$"
+        if o["k"] == "shape":
+            o["g"] = it.get("g") if it.get("g") in ("rect", "round", "ellipse") else "rect"
+            o["fill"] = it["fill"] if re.match(hexre, str(it.get("fill", ""))) else "#6d5dfc"
+            o["fill2"] = it["fill2"] if re.match(hexre, str(it.get("fill2", ""))) else ""
+            o["angle"] = _num(it.get("angle"), 0, 360, 90)
+            o["bw"] = _num(it.get("bw"), 0, 10)
+            o["bc"] = it["bc"] if re.match(hexre, str(it.get("bc", ""))) else "#ffffff"
+            o["rad"] = _num(it.get("rad"), 0, 50, 12)
+        elif o["k"] == "text":
+            o["t"] = str(it.get("t") or "")[:400]
+            o["size"] = _num(it.get("size"), 1, 80, 8)
+            o["color"] = it["color"] if re.match(hexre, str(it.get("color", ""))) else "#ffffff"
+            o["font"] = re.sub(r'["<>\\]', "", str(it.get("font") or "Segoe UI"))[:40]
+            o["bold"] = bool(it.get("bold"))
+            o["italic"] = bool(it.get("italic"))
+            o["al"] = it.get("al") if it.get("al") in ("left", "center", "right") else "center"
+            o["shadow"] = bool(it.get("shadow"))
+        else:
+            o["m"] = it.get("m") if _media_path(it.get("m"))[0] else ""
+            o["fit"] = it.get("fit") if it.get("fit") in ("cover", "contain", "fill") else "cover"
+        out.append(o)
+    return out
+
+
 def api_theme_save(req):
     t = req.get("theme") or {}
     out = {"id": str(t.get("id") or ""), "name": (str(t.get("name") or "My theme").strip() or "My theme")[:30]}
@@ -1238,6 +1281,14 @@ def api_theme_save(req):
             out[k] = bool(t[k])
     out["font"] = re.sub(r'["<>\\]', "", str(t.get("font") or "Segoe UI"))[:40]
     out["bgImage"] = t.get("bgImage") if _media_path(t.get("bgImage"))[0] else ""
+    out["layers"] = _clean_layers(t.get("layers"))
+    out["lwlayers"] = _clean_layers(t.get("lwlayers"))
+    bx = t.get("box")
+    if isinstance(bx, dict):
+        out["box"] = {"x": _num(bx.get("x"), -20, 100, 0), "y": _num(bx.get("y"), -20, 100, 0),
+                      "w": _num(bx.get("w"), 5, 120, 100), "h": _num(bx.get("h"), 5, 120, 100)}
+    else:
+        out["box"] = None
     themes = SETTINGS.setdefault("themes", [])
     old = next((x for x in themes if x["id"] == out["id"]), None)
     if old:
@@ -6741,13 +6792,28 @@ function ltBuild(root,l1,l2,c,u){
   root.style.setProperty('--lta',c.accent||'#6d5dfc');root.style.setProperty('--lte',((c.edge==null?7:c.edge)*u)+'px');root.style.setProperty('--lts',(c.size||100)/100);root.style.setProperty('--u',u+'px');
   root.innerHTML='<div class="ltb s-'+(c.style||'bar')+'"><div class="lt1">'+esc(l1)+'</div>'+(l2?'<div class="lt2">'+esc(l2)+'</div>':'')+'</div>';
 }
-const THEME_DEF={bgType:'color',bg:'#000000',bg2:'#1a1a40',angle:160,bgImage:'',dim:0.35,color:'#ffffff',font:'Segoe UI',weight:500,italic:false,caps:false,shadow:false,outline:0,outlineColor:'#000000',lineH:1.25,valign:'middle',align:'center',padX:6,padY:5,maxSize:16,refShow:true,refColor:'#ffffff',refSize:3.6,refPos:'br'};
+const THEME_DEF={layers:[],lwlayers:[],box:null,bgType:'color',bg:'#000000',bg2:'#1a1a40',angle:160,bgImage:'',dim:0.35,color:'#ffffff',font:'Segoe UI',weight:500,italic:false,caps:false,shadow:false,outline:0,outlineColor:'#000000',lineH:1.25,valign:'middle',align:'center',padX:6,padY:5,maxSize:16,refShow:true,refColor:'#ffffff',refSize:3.6,refPos:'br'};
 const BUILTIN_THEMES=[{id:'dark',name:'White on black',builtin:1},{id:'navy',name:'White on navy',bg:'#0b1f4d',builtin:1},{id:'light',name:'Dark on white',bg:'#ffffff',color:'#111111',refColor:'#111111',builtin:1},
  {id:'royal',name:'Gold on deep blue',bgType:'gradient',bg:'#0a1740',bg2:'#1b0f3a',color:'#ffe9a8',refColor:'#f5c542',shadow:true,builtin:1},
  {id:'warm',name:'Warm sunrise',bgType:'gradient',bg:'#3a1c0f',bg2:'#8a3b12',angle:200,color:'#fff4e0',refColor:'#ffd9a0',shadow:true,builtin:1}];
 function themeBgCss(t,mediaUrl){const img=t.bgType==='image'&&t.bgImage&&mediaUrl?'url("'+mediaUrl(t.bgImage)+'") center/cover no-repeat, ':'';return img+(t.bgType==='gradient'?'linear-gradient('+t.angle+'deg,'+t.bg+','+t.bg2+')':t.bg);}
 function themeOf(s){const f=BUILTIN_THEMES.concat(s.themes||[]).find(t=>t.id===s.theme)||BUILTIN_THEMES[0];const t=Object.assign({},THEME_DEF,f);if(f.builtin){t.font=s.font||t.font;t.align=s.align||t.align;}return t;}
+function thGeom(el,it){el.style.left=it.x+'%';el.style.top=it.y+'%';el.style.width=it.w+'%';el.style.height=it.h+'%';el.style.transform=it.rot?'rotate('+it.rot+'deg)':'';}
+function thItem(it,mu){
+  const d=document.createElement('div');d.className='thi';d.dataset.id=it.id;d.style.cssText='position:absolute;box-sizing:border-box;pointer-events:none;';thGeom(d,it);d.style.opacity=(it.op==null?100:it.op)/100;
+  if(it.k==='shape'){d.style.background=it.fill2?'linear-gradient('+(it.angle==null?90:it.angle)+'deg,'+it.fill+','+it.fill2+')':it.fill;
+    if(it.bw>0)d.style.border=it.bw+'cqmin solid '+it.bc;d.style.borderRadius=it.g==='ellipse'?'50%':(it.g==='round'?(it.rad*0.5)+'cqmin':'0');}
+  else if(it.k==='text'){d.style.display='flex';d.style.alignItems='center';d.style.justifyContent={left:'flex-start',center:'center',right:'flex-end'}[it.al]||'center';
+    const s=document.createElement('div');s.textContent=it.t;s.style.cssText='width:100%;white-space:pre-wrap;line-height:1.1;text-align:'+(it.al||'center')+';font-size:'+it.size+'cqh;color:'+it.color+';font-family:"'+it.font+'",system-ui,Arial,sans-serif;font-weight:'+(it.bold?700:400)+';font-style:'+(it.italic?'italic':'normal')+(it.shadow?';text-shadow:0 .04em .14em rgba(0,0,0,.75)':'');d.appendChild(s);}
+  else if(it.m){const e=document.createElement(it.k==='vid'?'video':'img');if(it.k==='vid'){e.muted=true;e.loop=true;e.autoplay=true;e.playsInline=true;e.setAttribute('muted','');}
+    e.src=mu(it.m);e.draggable=false;e.style.cssText='width:100%;height:100%;display:block;object-fit:'+(it.fit==='fill'?'fill':it.fit||'cover');d.appendChild(e);if(it.k==='vid')e.play&&e.play().catch(()=>{});}
+  return d;}
+function thLayers(host,list,mu){if(!host)return;const k=JSON.stringify(list||[]);if(host._k===k)return;host._k=k;host.innerHTML='';host.style.containerType='size';(list||[]).forEach(it=>host.appendChild(thItem(it,mu)));}
 function applyTheme(t,E,u,mediaUrl){
+  if(E.layB)thLayers(E.layB,(t.layers||[]).filter(i=>i.z!=='front'),mediaUrl);
+  if(E.layF)thLayers(E.layF,(t.layers||[]).filter(i=>i.z==='front'),mediaUrl);
+  {const bx=t.box,uw=u==='vmin'?'vw':'cqw',uh=u==='vmin'?'vh':'cqh',R=E.root.style;   /* the verse area: the screen's padding, so the text still fits itself inside it */
+   R.setProperty('--ax',bx?bx.x+uw:'0px');R.setProperty('--ay',bx?bx.y+uh:'0px');R.setProperty('--ar',bx?Math.max(0,100-bx.x-bx.w)+uw:'0px');R.setProperty('--ab',bx?Math.max(0,100-bx.y-bx.h)+uh:'0px');}
   const r=E.root,img=t.bgType==='image'&&t.bgImage&&mediaUrl?'url("'+mediaUrl(t.bgImage)+'") center/cover no-repeat, ':'';
   r.style.background=img+(t.bgType==='gradient'?'linear-gradient('+t.angle+'deg,'+t.bg+','+t.bg2+')':t.bg);
   E.dim.style.background=img?'rgba(0,0,0,'+t.dim+')':'transparent';
@@ -6864,12 +6930,16 @@ body.clear{background:transparent!important}body.clear #bgv,body.clear #dim{disp
 #tk{position:fixed;left:0;right:0;height:var(--tkh,7vmin);overflow:hidden;z-index:7;display:none;align-items:center;background:var(--tkb,#0b0e18);color:var(--tkc,#fff);font-weight:600;white-space:nowrap}
 #tk.on{display:flex}#tk.b{bottom:0}#tk.t{top:0}#tk span{display:inline-block;will-change:transform;font-size:calc(var(--tkh,7vmin)*.5);line-height:1}
 body.tkb,body.tkt{box-sizing:border-box}body.tkb{padding-bottom:var(--tkh)}body.tkt{padding-top:var(--tkh)}
+body:not(.lower){padding:var(--ay,0px) var(--ar,0px) var(--ab,0px) var(--ax,0px);box-sizing:border-box}body.tkb:not(.lower){padding-bottom:calc(var(--ab,0px) + var(--tkh))}body.tkt:not(.lower){padding-top:calc(var(--ay,0px) + var(--tkh))}
+.thlay{position:fixed;inset:0;pointer-events:none;container-type:size}#thB{z-index:0}#thF{z-index:2}
+body.lower #thB,body.lower #thF,body.black #thB,body.black #thF,body.clear #thB,body.clear #thF,body.ppmode #thB,body.ppmode #thF,body.ltonly #thB,body.ltonly #thF{display:none!important}
+#box>.thlw{position:absolute;inset:0;pointer-events:none;container-type:size;z-index:0}#box>.thlw.f{z-index:2}#box>#txt{position:relative;z-index:1}
 body.tkb #lt.ltroot:not(.top){bottom:calc(var(--lte,7vmin) + var(--tkh))}body.tkt #lt.ltroot.top{top:calc(var(--lte,7vmin) + var(--tkh))}
 body.lower:not(.lwtop) #lt.ltroot:not(.top){bottom:calc(var(--lwe,4vmin) + var(--lwh,20vh) + 2vmin + var(--tkh))}body.lower.lwtop #lt.ltroot.top{top:calc(var(--lwe,4vmin) + var(--lwh,20vh) + 2vmin + var(--tkh))}   /* a name caption waits above (or below) a scripture bar instead of covering it */
 body.ltonly{background:transparent!important}body.ltonly #box,body.ltonly #ref,body.ltonly #bgv,body.ltonly #dim,body.ltonly #med,body.ltonly #cam,body.ltonly #hint{display:none!important}
 #hint{position:fixed;z-index:9;left:50%;bottom:4vh;transform:translateX(-50%);background:rgba(0,0,0,.7);color:#fff;padding:8px 16px;border-radius:8px;font:16px system-ui;transition:opacity .6s}
 </style></head><body>
-<video id="bgv" muted loop autoplay playsinline></video><div id="dim"></div><div id="box"><div id="txt"></div></div><div id="ref"></div><div id="med"></div><video id="cam" playsinline autoplay muted></video><div id="lt" class="ltroot"></div><div id="tk"><span></span></div><div id="hint">Double-click for full screen</div>
+<video id="bgv" muted loop autoplay playsinline></video><div id="dim"></div><div id="thB" class="thlay"></div><div id="box"><div id="txt"></div></div><div id="ref"></div><div id="thF" class="thlay"></div><div id="med"></div><video id="cam" playsinline autoplay muted></video><div id="lt" class="ltroot"></div><div id="tk"><span></span></div><div id="hint">Double-click for full screen</div>
 <script>
 __COMMON__
 const box=$('#box'),txt=$('#txt'),ref=$('#ref');let key='',TH=null,MEDKEY='',MEDEL=null;
@@ -6961,8 +7031,10 @@ function render(S){
   const TKO=tkOf(S),tkcls=TKO.on?(TKO.c.pos==='top'?' tkt':' tkb'):'';const k=JSON.stringify([L,sk,innerWidth,innerHeight,tkcls,TKO.h,S.hl]);if(k===key)return;key=k;camSync(L.cam);{const h=$('#pph');if(h)h.style.display='none';}
   LOWERNOW=(L.mode==='scripture'&&s.lay_scr==='lower')||(L.mode==='slide'&&!!L.slide&&!L.slide.media&&String(L.slide.deck||'').startsWith('song:')&&s.lay_sly==='lower');
   const CLRNOW=CLEAR||(OBS&&(L.mode==='blank'||L.mode==='black'||LOWERNOW));   /* one OBS address: see-through when nothing is on, or for a lower third; the theme background only for full-screen content */
-  document.body.className=(L.mode==='black'?'black':'')+(CLRNOW?' clear':'')+(LOWERNOW?' lower':'')+(LOWERNOW&&s.lw_pos==='top'?' lwtop':'')+(LOWERNOW&&s.lw_ref_pos==='above'?' refup':'')+tkcls;document.body.style.setProperty('--tkh',(TKO.h)+'vmin');document.body.style.setProperty('--lta',(s.lt&&s.lt.accent)||'#6d5dfc');document.body.style.setProperty('--lwe',(s.lw_edge==null?4:s.lw_edge)+'vmin');document.body.style.setProperty('--lwh',(s.lw_h||20)+'vh');document.body.style.setProperty('--lwo',s.lw_op==null?86:s.lw_op);
-  TH=themeOf(s);applyTheme(TH,{root:document.body,dim:$('#dim'),box,txt,ref},'vmin',id=>'/media/'+id+'?t='+T);
+  document.body.className=(L.mode==='black'?'black':'')+(CLRNOW?' clear':'')+(L.mode==='slide'&&L.slide&&L.slide.pp?' ppmode':'')+(LOWERNOW?' lower':'')+(LOWERNOW&&s.lw_pos==='top'?' lwtop':'')+(LOWERNOW&&s.lw_ref_pos==='above'?' refup':'')+tkcls;document.body.style.setProperty('--tkh',(TKO.h)+'vmin');document.body.style.setProperty('--lta',(s.lt&&s.lt.accent)||'#6d5dfc');document.body.style.setProperty('--lwe',(s.lw_edge==null?4:s.lw_edge)+'vmin');document.body.style.setProperty('--lwh',(s.lw_h||20)+'vh');document.body.style.setProperty('--lwo',s.lw_op==null?86:s.lw_op);
+  TH=themeOf(s);applyTheme(TH,{root:document.body,dim:$('#dim'),box,txt,ref,layB:$('#thB'),layF:$('#thF')},'vmin',id=>'/media/'+id+'?t='+T);
+  {const mk=f=>{let e=box.querySelector(':scope>.thlw'+(f?'.f':':not(.f)'));if(!e){e=document.createElement('div');e.className='thlw'+(f?' f':'');if(f)box.appendChild(e);else box.insertBefore(e,box.firstChild);}return e;},lb=mk(false),lf=mk(true),mu=id=>'/media/'+id+'?t='+T;
+   if(LOWERNOW){thLayers(lb,(TH.lwlayers||[]).filter(i=>i.z!=='front'),mu);thLayers(lf,(TH.lwlayers||[]).filter(i=>i.z==='front'),mu);lb.style.display=lf.style.display='block';}else lb.style.display=lf.style.display='none';}
   if(LOWERNOW){document.body.style.background=CLRNOW?'transparent':'#000';$('#dim').style.background='transparent';ref.style.textAlign=s.lw_ref_align||'right';ref.style.order=s.lw_ref_pos==='above'?-1:0;ref.style.padding='';}   /* the lower third has its own reference settings; the theme's are for the full screen */
   {const BV=s.bgvideo||{},byId=id=>(s.media||[]).find(m=>m.id===id&&m.kind==='video');let vm=null,dm=TH.dim!=null?TH.dim:0.35;
    if(L.mode==='slide'&&L.slide&&!L.slide.media){const sl0=L.slide;
@@ -7473,6 +7545,18 @@ button{font:inherit;color:inherit;cursor:pointer}
 .medc .kd{position:absolute;top:6px;right:6px;background:rgba(0,0,0,.65);color:#fff;font-size:10px;padding:2px 6px;border-radius:6px}
 .thprev{position:relative;aspect-ratio:16/9;container-type:size;overflow:hidden;display:flex;flex-direction:column;border-radius:10px;border:1px solid var(--line)}
 .thprev #thDim{position:absolute;inset:0}.thprev #thBox,.thprev #thRef{position:relative}.thprev #thBox{flex:1;min-height:0;display:flex;justify-content:center}
+.thprev #thIn{position:absolute;inset:0;z-index:1;display:flex;flex-direction:column;box-sizing:border-box;padding:var(--ay,0px) var(--ar,0px) var(--ab,0px) var(--ax,0px)}
+.thlay2{position:absolute;inset:0;pointer-events:none;container-type:size}
+.thcv{position:absolute;inset:0;z-index:5;touch-action:none}
+.thsel{position:absolute;box-sizing:border-box;border:1.5px solid rgba(124,108,240,.9);cursor:move;touch-action:none}.thsel.on{border:2px solid #fff;box-shadow:0 0 0 1.5px #7c6cf0}
+.thsel.box{border:2px dashed #ffd54a;box-shadow:none}.thsel.box.on{box-shadow:0 0 0 1px #000}
+.thsel i{position:absolute;width:11px;height:11px;background:#fff;border:2px solid #7c6cf0;border-radius:3px;display:none}.thsel.on i{display:block}
+.thsel i[data-h=nw]{left:-7px;top:-7px;cursor:nwse-resize}.thsel i[data-h=ne]{right:-7px;top:-7px;cursor:nesw-resize}.thsel i[data-h=sw]{left:-7px;bottom:-7px;cursor:nesw-resize}.thsel i[data-h=se]{right:-7px;bottom:-7px;cursor:nwse-resize}
+.thprevl{position:relative;container-type:size;overflow:hidden;border-radius:6px;border:1px solid var(--line);background:rgba(8,10,18,.86);display:flex;align-items:center;justify-content:center;margin:6px 0 0}
+#thTxtL{position:relative;z-index:1;color:#fff;font-size:34cqh;text-align:center;padding:0 3cqw;line-height:1.2}
+.thprops{display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px 10px;margin-top:8px}.thprops .wide{grid-column:1/-1}.thprops .w2{grid-column:span 2}
+.thprops label.l{display:block;margin:0 0 2px}.thprops input[type=number],.thprops input[type=text],.thprops select,.thprops textarea{width:100%;box-sizing:border-box}.thprops input[type=color]{width:100%;height:30px;padding:0;border:1px solid var(--line);border-radius:8px;background:transparent}.thprops input[type=range]{width:100%}
+.thitem{display:flex;align-items:center;gap:6px;padding:5px 8px;border-radius:8px;cursor:pointer}.thitem.cur{background:rgba(124,108,240,.28)}.thitem small{opacity:.65}.thitem button{padding:1px 6px}
 .thform{display:grid;grid-template-columns:1fr 1fr;gap:8px 14px;margin-top:12px;max-height:34vh;overflow:auto;padding-right:6px}
 .thform label.l{display:block;margin-bottom:2px}.thform input[type=color]{width:100%;height:32px;padding:0;border:1px solid var(--line);border-radius:8px;background:transparent}
 .thform input[type=range]{width:100%}.thform .wide{grid-column:1/-1}
@@ -7775,7 +7859,13 @@ dialog::backdrop{background:rgba(6,7,9,.66);backdrop-filter:blur(2px)}
 </div><div id="set-thm" class="hide">
  <p class="kbd" style="margin:6px 0">Design how scripture looks on the Output screen. Pick a theme on the left, change it on the right and watch the preview. (When scripture goes to ProPresenter, ProPresenter&rsquo;s own message design is used instead.)</p>
  <div style="display:grid;grid-template-columns:230px 1fr;gap:14px"><div><div class="plist" id="thList" style="max-height:52vh;overflow:auto"></div><div class="row" style="margin-top:8px"><button class="btn sm" id="thNew">+ New theme</button></div></div>
-  <div><div class="thprev" id="thPrev"><div id="thDim"></div><div id="thBox"><div id="thTxt" style="width:100%">For God so loved the world, that He gave His only begotten Son, that whoever believes in Him should not perish but have everlasting life.</div></div><div id="thRef">John 3:16</div></div>
+  <div><div style="position:sticky;top:0;z-index:7;background:var(--panel,#16161d);padding:2px 0 8px"><div class="row" style="margin-bottom:6px;align-items:center"><span class="kbd">Design for</span><div class="seg" id="thMode"><button data-m="full" class="on">Full screen</button><button data-m="lw">Lower third bar</button></div></div>
+   <div class="thprev" id="thPrev"><div id="thDim"></div><div id="thLB" class="thlay2" style="z-index:0"></div><div id="thIn"><div id="thBox"><div id="thTxt" style="width:100%">For God so loved the world, that He gave His only begotten Son, that whoever believes in Him should not perish but have everlasting life.</div></div><div id="thRef">John 3:16</div></div><div id="thLF" class="thlay2" style="z-index:2"></div><div class="thcv" id="thCv"></div></div>
+   <div class="thprevl hide" id="thPrevL"><div id="thLBl" class="thlay2" style="z-index:0"></div><div id="thTxtL">For God so loved the world, that He gave His only begotten Son.</div><div id="thLFl" class="thlay2" style="z-index:2"></div><div class="thcv" id="thCvL"></div></div></div>
+   <details class="keys" id="thDes" open><summary>Shapes, text, pictures and videos</summary>
+    <div class="kbd" style="margin:6px 0">Add items, then drag them on the preview. Drag the corners to resize. Each item can sit behind or in front of the words.</div>
+    <div class="row" id="thTools"><button class="btn sm" data-add="shape">+ Shape</button><button class="btn sm" data-add="text">+ Text</button><button class="btn sm" data-add="pic">+ Picture</button><button class="btn sm" data-add="vid">+ Video</button><button class="btn sm" id="thAreaBtn" title="Move and resize the area where the verse and its reference appear">Verse area</button></div>
+    <div id="thItems" class="plist" style="margin-top:8px;max-height:22vh;overflow:auto"></div><div id="thProps" class="thprops"></div></details>
    <div class="row" style="margin-top:10px"><button class="btn pri" id="thUse" title="Put this theme on the Output screen">Use this theme</button><button class="btn sm" id="thCopy">Make a copy to edit</button><button class="btn sm" id="thDel">Delete</button><span id="thMsg" class="kbd"></span></div>
    <div class="thform" id="thForm"></div></div></div></div>
  <div class="row" style="margin-top:14px;justify-content:flex-end"><button class="btn pri" id="s-save">Save</button><button class="btn" id="s-close">Close</button></div></dialog>
@@ -8629,7 +8719,8 @@ function thList(force){const cur=ST.settings.theme,k=JSON.stringify([ST.settings
   $('#thList').innerHTML=allThemes().map(t=>`<div class="pi ${t.id===TSEL?'cur':''}" data-id="${t.id}"><span class="grow">${esc(t.name)}</span><small>${t.id===cur?'in use':(t.builtin?'built in':'')}</small></div>`).join('');
   $$('#thList .pi').forEach(e=>e.onclick=()=>thPick(e.dataset.id));}
 function thPick(id){clearTimeout(TSAVE);TSEL=id;const t=allThemes().find(x=>x.id===id)||BUILTIN_THEMES[0];TED=Object.assign({},THEME_DEF,t);if(t.builtin){TED.font=ST.settings.font||TED.font;TED.align=ST.settings.align||TED.align;}
-  thList(true);thForm();thPreview();}
+  TED.layers=JSON.parse(JSON.stringify(t.layers||[]));TED.lwlayers=JSON.parse(JSON.stringify(t.lwlayers||[]));TED.box=t.box?Object.assign({},t.box):null;TSELI=null;
+  thList(true);thForm();thPreview();thDesign();}
 function thForm(){const ro=!!TED.builtin;const show=f=>!f.if||(f.if[1]==='>0'?+TED[f.if[0]]>0:TED[f.if[0]]===f.if[1]);
   $('#thForm').innerHTML=TF.filter(show).map(f=>{const v=TED[f.k];let c='';
     if(f.t==='text')c=`<input type="text" data-k="${f.k}" value="${esc(String(v||''))}" ${ro?'disabled':''}>`;
@@ -8643,7 +8734,77 @@ function thForm(){const ro=!!TED.builtin;const show=f=>!f.if||(f.if[1]==='>0'?+T
     if(['bgType','outline'].includes(k))thForm();thPreview();thSave();};});
   const add=$('#thForm [data-add]');if(add)add.onchange=async e=>{const it=await medUpload([...e.target.files]);if(it.length){TED.bgImage=it[0].id;await new Promise(r=>setTimeout(r,400));thForm();thPreview();thSave();}};
   $('#thUse').disabled=false;$('#thDel').style.display=ro?'none':'';$('#thCopy').style.display=ro?'':'none';}
-function thPreview(){applyTheme(TED,{root:$('#thPrev'),dim:$('#thDim'),box:$('#thBox'),txt:$('#thTxt'),ref:$('#thRef')},'cqmin',id=>'/media/'+id+'?t='+T);$('#thTxt').style.fontSize=Math.min(TED.maxSize,6.2)+'cqmin';}
+function thMu(id){return '/media/'+id+'?t='+T;}
+function thPreview(){applyTheme(TED,{root:$('#thPrev'),dim:$('#thDim'),box:$('#thBox'),txt:$('#thTxt'),ref:$('#thRef'),layB:$('#thLB'),layF:$('#thLF')},'cqmin',thMu);$('#thTxt').style.fontSize=Math.min(TED.maxSize,6.2)+'cqmin';
+  const lw=THM==='lw',P=$('#thPrev'),L=$('#thPrevL');P.classList.toggle('hide',lw);L.classList.toggle('hide',!lw);
+  if(lw){const h=(ST.settings.lw_h||20)*0.76;L.style.aspectRatio=(167.8/h).toFixed(2);L.style.fontFamily='"'+TED.font+'",system-ui,Arial,sans-serif';
+    thLayers($('#thLBl'),(TED.lwlayers||[]).filter(i=>i.z!=='front'),thMu);thLayers($('#thLFl'),(TED.lwlayers||[]).filter(i=>i.z==='front'),thMu);}}
+/* ---- shapes, text, pictures, videos ---- */
+let THM='full',TSELI=null;
+const thKey=()=>THM==='lw'?'lwlayers':'layers',thItems=()=>TED[thKey()]||(TED[thKey()]=[]),thSelItem=()=>thItems().find(i=>i.id===TSELI);
+const thName=i=>({shape:'Shape',text:'Text',pic:'Picture',vid:'Video'}[i.k])+(i.k==='text'?': '+(i.t||'').slice(0,18):(i.k==='pic'||i.k==='vid')&&i.m?': '+((medList().find(m=>m.id===i.m)||{}).name||''):'');
+function thDesign(){const ro=!!TED.builtin;$$('#thTools [data-add]').forEach(b=>b.disabled=ro);$('#thAreaBtn').style.display=THM==='full'?'':'none';$('#thAreaBtn').disabled=ro;
+  $$('#thMode button').forEach(b=>b.classList.toggle('on',b.dataset.m===THM));
+  const L=thItems();let h=ro?'<div class="kbd">This theme is built in. Press <b>Make a copy to edit</b> first, then add items.</div>':'';
+  if(THM==='full'&&TED.box)h+=`<div class="thitem ${TSELI==='box'?'cur':''}" data-id="box"><span class="grow">Verse area</span><small>moved</small><button class="btn sm" data-x="boxreset" title="Put the verse area back to full screen">Reset</button></div>`;
+  h+=L.map((i,n)=>`<div class="thitem ${i.id===TSELI?'cur':''}" data-id="${i.id}"><span class="grow">${esc(thName(i))}</span><small>${i.z==='front'?'in front':'behind'}</small><button class="btn sm" data-x="up" title="Bring forward">&uarr;</button><button class="btn sm" data-x="dn" title="Send backward">&darr;</button><button class="btn sm" data-x="dup" title="Duplicate">&#10064;</button><button class="btn sm" data-x="del" title="Delete">&times;</button></div>`).join('');
+  if(!L.length&&!ro&&!(THM==='full'&&TED.box))h+='<div class="kbd">Nothing added yet. Use the buttons above.</div>';
+  $('#thItems').innerHTML=h;$$('#thItems .thitem').forEach(e=>e.onclick=ev=>{const x=ev.target.dataset&&ev.target.dataset.x,id=e.dataset.id,L=thItems(),n=L.findIndex(i=>i.id===id);
+    if(x==='boxreset'){TED.box=null;if(TSELI==='box')TSELI=null;thSave();thPreview();thDesign();return;}
+    if(x==='del'){L.splice(n,1);if(TSELI===id)TSELI=null;}else if(x==='up'&&n<L.length-1)[L[n],L[n+1]]=[L[n+1],L[n]];else if(x==='dn'&&n>0)[L[n],L[n-1]]=[L[n-1],L[n]];
+    else if(x==='dup'){const c=Object.assign({},L[n],{id:Math.random().toString(36).slice(2,10),x:L[n].x+3,y:L[n].y+3});L.splice(n+1,0,c);TSELI=c.id;}
+    else{TSELI=id;thDesign();return;}
+    thSave();thPreview();thDesign();});
+  thProps();thCanvas();}
+function thGeo(){return TSELI==='box'?(TED.box||{x:0,y:0,w:100,h:100}):thSelItem();}
+function thCanvas(){const host=$(THM==='lw'?'#thCvL':'#thCv');if(!host)return;const ro=!!TED.builtin;let h='';
+  if(!ro){if(THM==='full'&&(TSELI==='box')){const b=TED.box||{x:0,y:0,w:100,h:100};h+=`<div class="thsel box on" data-id="box" style="left:${b.x}%;top:${b.y}%;width:${b.w}%;height:${b.h}%"><i data-h="nw"></i><i data-h="ne"></i><i data-h="sw"></i><i data-h="se"></i></div>`;}
+  thItems().forEach(i=>{h+=`<div class="thsel ${i.id===TSELI?'on':''}" data-id="${i.id}" style="left:${i.x}%;top:${i.y}%;width:${i.w}%;height:${i.h}%;${i.rot?'transform:rotate('+i.rot+'deg)':''}"><i data-h="nw"></i><i data-h="ne"></i><i data-h="sw"></i><i data-h="se"></i></div>`;});}
+  host.innerHTML=h;}
+function thLive(){const g=thGeo();if(!g)return;const fr=$((THM==='lw'?'#thCvL':'#thCv')+' .thsel[data-id="'+TSELI+'"]');if(fr){fr.style.left=g.x+'%';fr.style.top=g.y+'%';fr.style.width=g.w+'%';fr.style.height=g.h+'%';if(TSELI!=='box')fr.style.transform=g.rot?'rotate('+g.rot+'deg)':'';}
+  if(TSELI==='box')thPreview();else{const el=$((THM==='lw'?'#thPrevL':'#thPrev')+' .thi[data-id="'+TSELI+'"]');if(el)thGeom(el,g);}}
+function thCvDown(e){if(TED.builtin)return;const host=e.currentTarget,fr=e.target.closest('.thsel'),hd=e.target.dataset&&e.target.dataset.h;
+  if(!fr){TSELI=null;thDesign();return;}
+  const id=fr.dataset.id;if(TSELI!==id){TSELI=id;thDesign();}if(id==='box'&&!TED.box)TED.box={x:0,y:0,w:100,h:100};
+  const g=thGeo();if(!g)return;const r=host.getBoundingClientRect(),sx=e.clientX,sy=e.clientY,o={x:g.x,y:g.y,w:g.w,h:g.h};e.preventDefault();
+  const mv=ev=>{const dx=(ev.clientX-sx)/r.width*100,dy=(ev.clientY-sy)/r.height*100,G=thGeo();
+    if(!hd){G.x=+(o.x+dx).toFixed(1);G.y=+(o.y+dy).toFixed(1);}
+    else{let x=o.x,y=o.y,w=o.w,h=o.h;if(hd.includes('e'))w=o.w+dx;if(hd.includes('s'))h=o.h+dy;if(hd.includes('w')){x=o.x+dx;w=o.w-dx;}if(hd.includes('n')){y=o.y+dy;h=o.h-dy;}
+      if(w<2){if(hd.includes('w'))x-=2-w;w=2;}if(h<2){if(hd.includes('n'))y-=2-h;h=2;}G.x=+x.toFixed(1);G.y=+y.toFixed(1);G.w=+w.toFixed(1);G.h=+h.toFixed(1);}
+    thLive();};
+  const up=()=>{document.removeEventListener('pointermove',mv);document.removeEventListener('pointerup',up);thProps();thSave();};
+  document.addEventListener('pointermove',mv);document.addEventListener('pointerup',up);}
+$('#thCv').addEventListener('pointerdown',thCvDown);$('#thCvL').addEventListener('pointerdown',thCvDown);
+function thProps(){const box=$('#thProps'),ro=!!TED.builtin,it=TSELI==='box'?null:thSelItem();
+  if(TSELI==='box'&&!ro){const b=TED.box||{x:0,y:0,w:100,h:100};box.innerHTML='<div class="wide kbd">The verse area is where the verse and its reference appear. Drag it on the preview, or type the numbers (percent of the screen).</div>'+['x','y','w','h'].map(k=>`<div><label class="l">${{x:'Left',y:'Top',w:'Width',h:'Height'}[k]}</label><input type="number" data-b="${k}" value="${b[k]}" step="1"></div>`).join('');
+    $$('#thProps [data-b]').forEach(el=>el.oninput=()=>{if(!TED.box)TED.box={x:0,y:0,w:100,h:100};TED.box[el.dataset.b]=+el.value;thLive();thSave();});return;}
+  if(!it||ro){box.innerHTML='';return;}
+  const num=(k,l,min,max,st)=>`<div><label class="l">${l}</label><input type="number" data-p="${k}" value="${it[k]==null?0:it[k]}" min="${min}" max="${max}" step="${st||1}"></div>`;
+  const col=(k,l)=>`<div><label class="l">${l}</label><input type="color" data-p="${k}" value="${it[k]||'#ffffff'}"></div>`;
+  let h=num('x','Left %',-50,150,0.5)+num('y','Top %',-50,150,0.5)+num('w','Width %',1,200,0.5)+num('h','Height %',1,200,0.5)+num('rot','Turn (degrees)',-180,180)+`<div><label class="l">See-through: ${100-(it.op==null?100:it.op)}%</label><input type="range" data-p="op" min="0" max="100" step="2" value="${it.op==null?100:it.op}" title="Left is see-through, right is solid"></div>`
+   +`<div class="w2"><label class="l">Position</label><select data-p="z" class="sel"><option value="back" ${it.z!=='front'?'selected':''}>Behind the words</option><option value="front" ${it.z==='front'?'selected':''}>In front of the words</option></select></div>`;
+  if(it.k==='shape')h+=`<div><label class="l">Shape</label><select data-p="g" class="sel">${[['rect','Rectangle'],['round','Rounded'],['ellipse','Circle / oval']].map(o=>`<option value="${o[0]}" ${it.g===o[0]?'selected':''}>${o[1]}</option>`).join('')}</select></div>`+col('fill','Colour')+`<div><label class="l">Second colour (fade)</label><div class="row" style="gap:4px"><input type="color" data-p="fill2" value="${it.fill2||'#000000'}" style="flex:1"><button class="btn sm" data-x="nofill2" title="Plain colour, no fade">&times;</button></div></div>`
+    +(it.fill2?num('angle','Fade direction',0,360,15):'')+num('bw','Border thickness',0,10,0.1)+col('bc','Border colour')+(it.g==='round'?`<div><label class="l">Roundness</label><input type="range" data-p="rad" min="0" max="50" step="1" value="${it.rad}"></div>`:'');
+  else if(it.k==='text')h+=`<div class="wide"><label class="l">Text</label><textarea data-p="t" rows="2">${esc(it.t)}</textarea></div>`+num('size','Size (% of height)',1,80,0.5)+col('color','Colour')+`<div><label class="l">Font</label><select data-p="font" class="sel">${FONTS.map(f=>`<option ${f===it.font?'selected':''}>${esc(f)}</option>`).join('')}</select></div>`
+    +`<div><label class="l">Align</label><select data-p="al" class="sel">${[['left','Left'],['center','Centre'],['right','Right']].map(o=>`<option value="${o[0]}" ${it.al===o[0]?'selected':''}>${o[1]}</option>`).join('')}</select></div><div class="w2"><label class="kbd"><input type="checkbox" data-p="bold" ${it.bold?'checked':''}> Bold</label> &nbsp; <label class="kbd"><input type="checkbox" data-p="italic" ${it.italic?'checked':''}> Italic</label> &nbsp; <label class="kbd"><input type="checkbox" data-p="shadow" ${it.shadow?'checked':''}> Shadow</label></div>`;
+  else{const kind=it.k==='vid'?'video':'image';h+=`<div class="w2"><label class="l">${it.k==='vid'?'Video':'Picture'}</label><select data-p="m" class="sel"><option value="">(choose one)</option>${medList().filter(m=>m.kind===kind).map(m=>`<option value="${m.id}" ${m.id===it.m?'selected':''}>${esc(m.name)}</option>`).join('')}</select></div>`
+    +`<div><label class="l">Fit</label><select data-p="fit" class="sel">${[['cover','Fill (crop)'],['contain','Fit inside'],['fill','Stretch']].map(o=>`<option value="${o[0]}" ${it.fit===o[0]?'selected':''}>${o[1]}</option>`).join('')}</select></div>`
+    +`<div class="wide"><label class="l">Add from this computer</label><input type="file" accept="${kind}/*" data-up="1"></div>`+(it.k==='vid'?'<div class="wide kbd">The video plays silently and repeats. If it will not play, convert it in the Media tab first.</div>':'');}
+  box.innerHTML=h;
+  $$('#thProps [data-p]').forEach(el=>{const k=el.dataset.p;el.oninput=el.onchange=()=>{const v=el.type==='checkbox'?el.checked:(el.type==='number'||el.type==='range'?+el.value:el.value);it[k]=v;
+    if(['g','fill2','m','t','k'].includes(k)||(k==='z'))thProps();thPreview();thCanvas();thItemsRefreshLabel();thSave();};});
+  const nf=$('#thProps [data-x="nofill2"]');if(nf)nf.onclick=()=>{it.fill2='';thProps();thPreview();thSave();};
+  const up=$('#thProps [data-up]');if(up)up.onchange=async e=>{const r=await medUpload([...e.target.files]);if(r.length){it.m=r[0].id;await new Promise(x=>setTimeout(x,400));thProps();thPreview();thDesign();thSave();}};}
+function thItemsRefreshLabel(){const i=thSelItem();if(!i)return;const row=$('#thItems .thitem[data-id="'+i.id+'"]');if(row){row.querySelector('.grow').textContent=thName(i);row.querySelector('small').textContent=i.z==='front'?'in front':'behind';}}
+$$('#thTools [data-add]').forEach(b=>b.onclick=()=>{if(TED.builtin)return;const k=b.dataset.add,lw=THM==='lw',it={id:Math.random().toString(36).slice(2,10),k,x:lw?40:30,y:lw?15:30,w:lw?20:40,h:lw?70:25,rot:0,op:100,z:'back'};
+  if(k==='shape')Object.assign(it,{g:'rect',fill:'#6d5dfc',fill2:'',angle:90,bw:0,bc:'#ffffff',rad:12});
+  else if(k==='text')Object.assign(it,{t:'Your text',size:lw?40:8,color:'#ffffff',font:ST.settings.font||'Segoe UI',bold:true,italic:false,al:'center',shadow:false,h:lw?60:15});
+  else Object.assign(it,{m:'',fit:'cover'});
+  thItems().push(it);TSELI=it.id;thSave();thPreview();thDesign();});
+$('#thAreaBtn').onclick=()=>{if(TED.builtin)return;TSELI='box';if(!TED.box)TED.box={x:6,y:8,w:88,h:84};thSave();thPreview();thDesign();};
+$$('#thMode button').forEach(b=>b.onclick=()=>{THM=b.dataset.m;TSELI=null;thPreview();thDesign();});
+document.addEventListener('keydown',e=>{if(e.key!=='Delete'||!$('#setd').open||$('#set-thm').classList.contains('hide')||TED.builtin||!TSELI||TSELI==='box')return;if(/INPUT|TEXTAREA|SELECT/.test((document.activeElement||{}).tagName))return;
+  const L=thItems(),n=L.findIndex(i=>i.id===TSELI);if(n>=0){L.splice(n,1);TSELI=null;thSave();thPreview();thDesign();}});
 function thSave(){if(TED.builtin)return;clearTimeout(TSAVE);$('#thMsg').textContent='';TSAVE=setTimeout(async()=>{const r=await api('/api/theme/save',{theme:TED});if(r.ok){if(!TED.id||TSEL!==r.id){TED.id=r.id;TSEL=r.id;}$('#thMsg').textContent='Saved.';thList(true);}else $('#thMsg').textContent=r.error;},350);}
 
 $('#thNew').onclick=async()=>{const base=Object.assign({},TED||THEME_DEF);delete base.builtin;base.id='';base.name='My theme';const r=await api('/api/theme/save',{theme:base});if(r.ok){await new Promise(x=>setTimeout(x,400));thPick(r.id);}else alert(r.error);};
