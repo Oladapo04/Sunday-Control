@@ -49,7 +49,7 @@ import urllib.parse
 import urllib.request
 from urllib.parse import parse_qs, quote, urlparse
 
-APP_VERSION = "1.6.0"
+APP_VERSION = "1.6.1"
 def _data_root():
     """Where the app keeps its files: %APPDATA% on Windows, Application Support on a Mac, ~/.config on Linux."""
     if os.environ.get("APPDATA"):
@@ -916,6 +916,10 @@ def api_lt_style(req):
             c["size"] = max(60, min(160, int(req["size"])))
         if "hold" in req:
             c["hold"] = max(0, min(120, int(req["hold"])))
+        if req.get("fx") in ("roll", "slide", "fade", "none"):
+            c["fx"] = req["fx"]
+        if "fxt" in req:
+            c["fxt"] = max(250, min(1500, int(req["fxt"])))
         _lt_store(c)
         bump()
     return {"ok": True}
@@ -6819,6 +6823,11 @@ LT_CSS = r"""
 .ltroot.top .ltb{transform:translateY(calc(var(--u)*-4))}
 .ltb{max-width:82%;color:#fff;opacity:0;transform:translateY(calc(var(--u)*4));transition:transform .5s cubic-bezier(.2,.8,.2,1),opacity .4s;padding:calc(var(--u)*1.4*var(--lts)) calc(var(--u)*3*var(--lts))}
 .ltroot.on .ltb{opacity:1;transform:none}
+.ltroot.swap{display:grid;grid-template-columns:minmax(0,1fr)}.ltroot.swap.l{justify-items:start}.ltroot.swap.c{justify-items:center}.ltroot.swap.r{justify-items:end}
+.ltroot.swap .ltb{grid-area:1/1;transition:transform var(--fxd,.6s) cubic-bezier(.2,.8,.2,1),opacity var(--fxd,.6s) ease}
+.ltroot.swap .ltb.fxin.fx-roll{opacity:0;transform:translateY(calc(var(--u)*6))}.ltroot.swap .ltb.fxout.fx-roll{opacity:0;transform:translateY(calc(var(--u)*-6))}
+.ltroot.swap .ltb.fxin.fx-slide{opacity:0;transform:translateX(calc(var(--u)*14))}.ltroot.swap .ltb.fxout.fx-slide{opacity:0;transform:translateX(calc(var(--u)*-14))}
+.ltroot.swap .ltb.fxin.fx-fade,.ltroot.swap .ltb.fxout.fx-fade{opacity:0;transform:none}
 .lt1{font-weight:700;font-size:calc(var(--u)*4.6*var(--lts));line-height:1.15}
 .lt2{font-size:calc(var(--u)*3*var(--lts));opacity:.9;margin-top:calc(var(--u)*.4*var(--lts));line-height:1.2}
 .s-bar{background:rgba(8,10,18,.85);border-left:calc(var(--u)*1.1*var(--lts)) solid var(--lta)}
@@ -7010,11 +7019,22 @@ function tkSync(S){
   if(TKA){try{TKA.cancel();}catch(e){}}
   TKA=sp.animate([{transform:'translateX('+W+'px)'},{transform:'translateX('+(-tw-gap)+'px)'}],{duration:dur,iterations:Infinity,easing:'linear'});
 }
+function ltSwap(el,l1,l2,c,u,fx,dur){   /* a new caption replaces the one on screen: the old one moves out while the new one moves in */
+  const tmp=document.createElement('div');ltBuild(tmp,l1,l2,c,u);const nw=tmp.firstChild;if(!nw)return false;
+  if(el._swT){clearTimeout(el._swT);el.querySelectorAll('.ltb.fxout').forEach(x=>x.remove());}
+  const old=el.querySelector('.ltb');['--lta','--lte','--lts','--u'].forEach(p=>el.style.setProperty(p,tmp.style.getPropertyValue(p)));
+  el.style.setProperty('--fxd',dur+'ms');el.className=tmp.className+' on swap';
+  nw.classList.add('fxin','fx-'+fx);if(old)old.classList.add('fx-'+fx);el.appendChild(nw);void nw.offsetWidth;
+  requestAnimationFrame(()=>requestAnimationFrame(()=>{nw.classList.remove('fxin');if(old)old.classList.add('fxout');}));
+  el._swT=setTimeout(()=>{el.querySelectorAll('.ltb.fxout').forEach(x=>x.remove());el.classList.remove('swap');nw.classList.remove('fx-'+fx);el._swT=0;},dur+120);
+  return true;
+}
 function ltSync(S){
-  const el=$('#lt');if(!el)return;const lt=S.lt||{},c=Object.assign({style:'bar',accent:'#6d5dfc',pos:'left',vpos:'bottom',size:100,edge:7},(S.settings||{}).lt||{});
+  const el=$('#lt');if(!el)return;const lt=S.lt||{},c=Object.assign({style:'bar',accent:'#6d5dfc',pos:'left',vpos:'bottom',size:100,edge:7,fx:'roll',fxt:600},(S.settings||{}).lt||{});
   if(!lt.on){el.classList.remove('on');return;}
   const u=Math.min(innerWidth,innerHeight)/100,k=JSON.stringify([lt.n,lt.l1,lt.l2,c.style,c.accent,c.pos,c.vpos,c.edge,c.size,Math.round(u)]);
-  if(k!==LTK){const fresh=lt.n!==LTN||!el.classList.contains('on');LTK=k;LTN=lt.n;
+  if(k!==LTK){const was=el.classList.contains('on'),changed=lt.n!==LTN,fresh=changed||!was;LTK=k;LTN=lt.n;
+    if(was&&changed&&c.fx!=='none'&&ltSwap(el,lt.l1,lt.l2,c,u,c.fx||'roll',c.fxt||600))return;
     if(fresh)el.classList.remove('on');ltBuild(el,lt.l1,lt.l2,c,u);void el.offsetWidth;requestAnimationFrame(()=>el.classList.add('on'));}
   else el.classList.add('on');
 }
@@ -7969,6 +7989,8 @@ details.tipsd{margin-top:8px}details.tipsd>summary{color:var(--mut);font-size:12
    <div class="two"><div><label class="l">Side</label><select id="ltPos" class="sel"><option value="left">Left</option><option value="center">Centre</option><option value="right">Right</option></select></div>
    <div><label class="l">Top or bottom</label><select id="ltV" class="sel"><option value="bottom">Bottom of the screen</option><option value="top">Top of the screen</option></select></div></div>
    <label class="l">Distance from the edge: <span id="ltEdgeV">7</span></label><input type="range" id="ltEdge" min="0" max="25" step="1" value="7">
+   <div class="two"><div><label class="l">When the text changes (for example Up next &rarr; Sermon)</label><select id="ltFx" class="sel"><option value="roll">Roll up</option><option value="slide">Slide across</option><option value="fade">Fade</option><option value="none">Change instantly</option></select></div>
+   <div><label class="l">Effect speed: <span id="ltFxtV">600</span> ms</label><input type="range" id="ltFxt" min="250" max="1500" step="50" value="600"></div></div>
    <label class="l">Hide by itself after (seconds, 0 = stay until I hide it)</label><input type="number" id="ltHold" min="0" max="120" class="lyrform-in" style="width:140px">
    <label class="l">Size: <span id="ltSizeV">100</span>%</label><input type="range" id="ltSize" min="60" max="160" step="5" value="100">
    <p class="kbd" style="margin-top:12px">It slides in over whatever is on the Output screen: scripture, lyrics, slides, a video or a blank screen.</p>
@@ -9156,7 +9178,7 @@ const UI_ICONS={
   new MutationObserver(sum).observe(d,{subtree:true,attributes:true,attributeFilter:['class']});setInterval(sum,1500);sum();})();
 const LTD={items:[],style:'bar',accent:'#6d5dfc',pos:'left',size:100,hold:8};let LTEDIT='',LTRK='';
 function ltCfg(){return Object.assign({},LTD,(ST&&ST.settings&&ST.settings.lt)||{});}
-function ltForm(){return {style:$('#ltStyle').value,accent:$('#ltAcc').value,pos:$('#ltPos').value,vpos:$('#ltV').value,edge:+$('#ltEdge').value,size:+$('#ltSize').value};}
+function ltForm(){return {style:$('#ltStyle').value,accent:$('#ltAcc').value,pos:$('#ltPos').value,vpos:$('#ltV').value,edge:+$('#ltEdge').value,size:+$('#ltSize').value,fx:$('#ltFx').value,fxt:+$('#ltFxt').value};}
 function ltPrev(){const b=$('#ltPrevBox');if(!b||!b.clientHeight)return;ltBuild($('#ltPrev'),$('#ltL1').value||'Pastor John Smith',$('#ltL2').value||'Senior Pastor',ltForm(),b.clientHeight/100);$('#ltPrev').classList.add('on');}
 function lwSync(){
   const s=(ST&&ST.settings)||{},ae=document.activeElement&&document.activeElement.id;if(!$('#lwH'))return;
@@ -9188,7 +9210,7 @@ function ltRender(){lwSync();tkRender();
   const rk=JSON.stringify([c,lt.on,lt.id]);if(rk===LTRK)return;LTRK=rk;
   $('#ltList').innerHTML=c.items.length?c.items.map(it=>{const on=lt.on&&lt.id===it.id;return '<div class="ltrow'+(on?' live':'')+'" data-id="'+it.id+'"><div class="ltx"><b>'+esc(it.l1||'(no name)')+'</b><span>'+esc(it.l2)+'</span></div><button class="btn sm '+(on?'':'live')+'" data-a="'+(on?'hide':'show')+'">'+(on?'Hide':'Show')+'</button><button class="btn sm" data-a="edit">Edit</button><button class="btn sm" data-a="del" title="Delete">&times;</button></div>';}).join(''):'<div class="empty">Type a name and title above, press <b>Save to the list</b>, and it will be here for next time.</div>';
   const ae=document.activeElement&&document.activeElement.id;
-  if(ae!=='ltStyle')$('#ltStyle').value=c.style;if(ae!=='ltAcc')$('#ltAcc').value=c.accent;if(ae!=='ltPos')$('#ltPos').value=c.pos;if(ae!=='ltV')$('#ltV').value=c.vpos||'bottom';if(ae!=='ltSize'){$('#ltSize').value=c.size;}$('#ltSizeV').textContent=c.size;if(ae!=='ltEdge')$('#ltEdge').value=c.edge==null?7:c.edge;$('#ltEdgeV').textContent=c.edge==null?7:c.edge;if(ae!=='ltHold')$('#ltHold').value=c.hold;
+  if(ae!=='ltFx')$('#ltFx').value=c.fx||'roll';if(ae!=='ltFxt')$('#ltFxt').value=c.fxt||600;$('#ltFxtV').textContent=c.fxt||600;if(ae!=='ltStyle')$('#ltStyle').value=c.style;if(ae!=='ltAcc')$('#ltAcc').value=c.accent;if(ae!=='ltPos')$('#ltPos').value=c.pos;if(ae!=='ltV')$('#ltV').value=c.vpos||'bottom';if(ae!=='ltSize'){$('#ltSize').value=c.size;}$('#ltSizeV').textContent=c.size;if(ae!=='ltEdge')$('#ltEdge').value=c.edge==null?7:c.edge;$('#ltEdgeV').textContent=c.edge==null?7:c.edge;if(ae!=='ltHold')$('#ltHold').value=c.hold;
   ltPrev();
 }
 let UPD_LATER=false,UPD_GONE=false;
@@ -9238,7 +9260,7 @@ $$('#layAll button').forEach(b=>b.onclick=()=>api('/api/layout',{lay_scr:b.datas
     else if(b.dataset.a==='edit'){LTEDIT=id;$('#ltL1').value=it.l1;$('#ltL2').value=it.l2;$('#ltSave').textContent='Update this one';$('#ltCancel').classList.remove('hide');ltPrev();$('#ltL1').focus();}
     else if(b.dataset.a==='del'&&confirm('Delete "'+it.l1+'" from the list?')){await api('/api/lt/delete',{id});if(LTEDIT===id)clear();}};
   const sv=()=>{clearTimeout(sv.t);sv.t=setTimeout(()=>api('/api/lt/style',Object.assign(ltForm(),{hold:+$('#ltHold').value||0})),150);};
-  ['ltStyle','ltAcc','ltPos','ltV','ltHold'].forEach(i=>$('#'+i).onchange=sv);$('#ltAcc').oninput=()=>{ltPrev();sv();};$('#ltEdge').oninput=()=>{$('#ltEdgeV').textContent=$('#ltEdge').value;ltPrev();sv();};$('#ltSize').oninput=()=>{$('#ltSizeV').textContent=$('#ltSize').value;ltPrev();sv();};
+  ['ltStyle','ltAcc','ltPos','ltV','ltHold','ltFx'].forEach(i=>$('#'+i).onchange=sv);$('#ltFxt').oninput=()=>{$('#ltFxtV').textContent=$('#ltFxt').value;sv();};$('#ltAcc').oninput=()=>{ltPrev();sv();};$('#ltEdge').oninput=()=>{$('#ltEdgeV').textContent=$('#ltEdge').value;ltPrev();sv();};$('#ltSize').oninput=()=>{$('#ltSizeV').textContent=$('#ltSize').value;ltPrev();sv();};
   ['ltStyle','ltPos','ltV'].forEach(i=>$('#'+i).addEventListener('change',ltPrev));
   $$('#lwPos button').forEach(b=>b.onclick=()=>api('/api/layout',{lw_pos:b.dataset.v}));
   [['lwRfPos','lw_ref_pos'],['lwRfAl','lw_ref_align']].forEach(([id,k])=>$$('#'+id+' button').forEach(b=>b.onclick=()=>api('/api/layout',{[k]:b.dataset.v})));
