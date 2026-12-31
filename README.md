@@ -125,6 +125,7 @@ Sunday Control collects nothing and has no analytics. Your data stays in `%APPDA
 Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
 
 - Signed releases are built only from this repository by the GitHub Actions workflow in `.github/workflows/release.yml`, from a tagged commit.
+- Publisher: Oladapo Adeniji.
 - Committers and reviewers: [Oladapo04](https://github.com/Oladapo04). Approvers: [Oladapo04](https://github.com/Oladapo04).
 - A release that is not signed yet shows Windows' "unknown publisher" warning; click **More info**, then **Run anyway**. Checksums are published with each release.
 - Privacy: see above.

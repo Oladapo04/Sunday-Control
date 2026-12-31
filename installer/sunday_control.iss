@@ -7,7 +7,12 @@
 AppId={{B6E1C5E2-6F0B-4B8E-9D2A-5A3C1E7D9F10}
 AppName=Sunday Control
 AppVersion={#AppVersion}
-AppPublisher=Sunday Control
+AppPublisher=Oladapo Adeniji
+AppPublisherURL=https://github.com/Oladapo04/Sunday-Control
+AppCopyright=Copyright (C) Oladapo Adeniji
+VersionInfoCompany=Oladapo Adeniji
+VersionInfoDescription=Sunday Control setup
+VersionInfoVersion={#AppVersion}
 DefaultDirName={autopf}\Sunday Control
 DefaultGroupName=Sunday Control
 DisableProgramGroupPage=yes
@@ -38,4 +43,4 @@ Name: "{group}\Sunday Control (browser window)"; Filename: "{app}\Sunday_Control
 Name: "{autodesktop}\Sunday Control"; Filename: "{app}\Sunday_Control.exe"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\Sunday_Control.exe"; Description: "Start Sunday Control"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\Sunday_Control.exe"; Description: "Start Sunday Control"; Flags: nowait postinstall

@@ -40,6 +40,7 @@ import tempfile
 import threading
 import time
 import traceback
+import unicodedata
 import uuid
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -49,7 +50,8 @@ import urllib.parse
 import urllib.request
 from urllib.parse import parse_qs, quote, urlparse
 
-APP_VERSION = "1.6.2"
+APP_VERSION = "1.7.0"
+APP_PUBLISHER = "Oladapo Adeniji"
 def _data_root():
     """Where the app keeps its files: %APPDATA% on Windows, Application Support on a Mac, ~/.config on Linux."""
     if os.environ.get("APPDATA"):
@@ -133,14 +135,56 @@ def _canon(base, num, rule):
     return f"{num} {base}" if num else None
 
 
+_FOLD_X = str.maketrans({"\u0253": "b", "\u0257": "d", "\u0199": "k", "\u01b4": "y", "\u025b": "e", "\u0254": "o", "\u014b": "n",
+                         "\u02bc": "'", "\u2019": "'", "\u0259": "e", "\u00f8": "o", "\u00df": "ss", "\u00e6": "ae", "\u0153": "oe"})
+
+
+def _fold(t):
+    """Lower case and without accents or dots under letters, so 'J\u1eb9n\u1eb9sisi', 'Gen\u00e8se' and '\u01b4' match plain typing."""
+    t = unicodedata.normalize("NFD", str(t).lower().translate(_FOLD_X))
+    return "".join(c for c in t if unicodedata.category(c) != "Mn")
+
+
+# book names in Spanish, French, Swahili and Haitian Creole (written without accents); other languages come from the Bible file itself
+_BOOKS_X = [
+    ("Exodus", 0, "exodo exode egzod kutoka"), ("Genesis", 0, "genese mwanzo jenez"), ("Leviticus", 0, "levitico levitique levitik walawi"),
+    ("Numbers", 0, "numeros nombres hesabu nonb"), ("Deuteronomy", 0, "deuteronomio deuteronome kumbukumbu detewonom"),
+    ("Joshua", 0, "josue yoshua jozye"), ("Judges", 0, "jueces juges waamuzi jij"), ("Ruth", 0, "rut ruthu"),
+    ("Samuel", 2, "samuel samweli samyel"), ("Kings", 2, "reyes rois wafalme"), ("Chronicles", 2, "cronicas chroniques nyakati kwonik"),
+    ("Ezra", 0, "esdras"), ("Nehemiah", 0, "nehemias nehemie nehemia neyemi"), ("Esther", 0, "ester esta"), ("Job", 0, "ayubu"),
+    ("Psalm", 0, "salmos salmo psaumes psaume zaburi"), ("Proverbs", 0, "proverbios proverbes methali pwoveb"),
+    ("Ecclesiastes", 0, "eclesiastes ecclesiaste mhubiri eklezyast"), ("Song of Solomon", 0, "cantares cantique wimbo kantik"),
+    ("Isaiah", 0, "isaias esaie isaie isaya ezayi"), ("Jeremiah", 0, "jeremias jeremie yeremia jeremi"),
+    ("Lamentations", 0, "lamentaciones maombolezo lamantasyon"), ("Ezekiel", 0, "ezequiel ezechiel ezekieli ezekyel"),
+    ("Daniel", 0, "danieli danyel"), ("Hosea", 0, "oseas osee oze"), ("Joel", 0, "yoeli jowel"), ("Amos", 0, "amosi"),
+    ("Obadiah", 0, "abdias obadia abdyas"), ("Jonah", 0, "jonas yona"), ("Micah", 0, "miqueas michee mika miche"),
+    ("Nahum", 0, "nahumu nawoum"), ("Habakkuk", 0, "habacuc habakuki abakik"), ("Zephaniah", 0, "sofonias sophonie sefania sofoni"),
+    ("Haggai", 0, "hageo aggee hagai ajye"), ("Zechariah", 0, "zacarias zacharie zekaria zakari"), ("Malachi", 0, "malaquias malachie malaki"),
+    ("Matthew", 0, "mateo matthieu mathayo matye"), ("Mark", 0, "marcos marc marko"), ("Luke", 0, "lucas luc luka"),
+    ("John", 1, "juan jean yohana yohane"), ("Acts", 0, "hechos actes matendo travay"), ("Romans", 0, "romanos romains warumi"),
+    ("Corinthians", 2, "corintios corinthiens wakorintho korentyen"), ("Galatians", 0, "galatas galates wagalatia galat"),
+    ("Ephesians", 0, "efesios ephesiens waefeso efezyen"), ("Philippians", 0, "filipenses philippiens wafilipi filipyen"),
+    ("Colossians", 0, "colosenses colossiens wakolosai kolosyen"), ("Thessalonians", 2, "tesalonicenses thessaloniciens wathesalonike tesalonisyen"),
+    ("Timothy", 2, "timoteo timothee timotheo timote"), ("Titus", 0, "tito tite"), ("Philemon", 0, "filemon filemoni"),
+    ("Hebrews", 0, "hebreos hebreux waebrania ebre"), ("James", 0, "santiago jacques yakobo"), ("Peter", 2, "pedro pierre petro pye"),
+    ("Jude", 0, "judas yuda"), ("Revelation", 0, "apocalipsis apocalypse ufunuo revelasyon"),
+]
+for _n, _r, _k in _BOOKS_X:
+    for _x in _k.split():
+        ALIASES.setdefault(_x, (_n, _r))
+LOCAL_BOOKS = {}                        # a loaded Bible's own book names (folded, no spaces) -> canonical name
+
+
 @lru_cache(maxsize=4096)
 def resolve_book(raw):
     """'1cor', 'I Cor.', 'Psalms', 'Song of Songs', 'First Epistle of John' -> canonical name, or None."""
-    s = re.sub(r"[^a-z0-9 ]", " ", (raw or "").lower())
+    s = re.sub(r"[^a-z0-9 ]", " ", _fold(raw or ""))
     s = re.sub(r"\s+", " ", s).strip()
     if not s:
         return None
     num = None
+    if s.replace(" ", "") in LOCAL_BOOKS:
+        return LOCAL_BOOKS[s.replace(" ", "")]
     m = re.match(r"^(1st|2nd|3rd|first|second|third|iii|ii|i|[1-3])\s*(.*)$", s)
     if m and m.group(2) and (m.group(1) in _NUMWORDS):
         if not (m.group(1) in ("i", "ii", "iii") and not re.match(r"^i{1,3}\s", s)):
@@ -227,8 +271,8 @@ def parse_rest(rest, one_chapter):
 def parse_query(q):
     """'Heb 11:6; Rom 8:28' -> [(canonical book, ranges, label)]. Raises ValueError with a plain message."""
     out = []
-    for seg in [x for x in re.split(r"[;\n]", q or "") if x.strip()]:
-        m = re.match(r"^\s*((?:[1-3]|i{1,3}|first|second|third|1st|2nd|3rd)?\s*\.?\s*[A-Za-z][A-Za-z .]*?)\s*(\d[\d:.\-\u2013\u2014,\s]*)?$", seg, re.I)
+    for seg in [_fold(x) for x in re.split(r"[;\n]", q or "") if x.strip()]:
+        m = re.match(r"^\s*((?:[1-3]|i{1,3}|first|second|third|1st|2nd|3rd)?\s*\.?\s*(?:[^\W\d_]|[ .'\u2019\-])*?)\s*(\d[\d:.\-\u2013\u2014,\s]*)?$", seg, re.I)
         if not m:
             raise ValueError(f"I could not understand '{seg.strip()}'.")
         book = resolve_book(m.group(1))
@@ -986,6 +1030,126 @@ def api_screens_identify(req):
     return {"ok": True}
 
 
+# ---- live translation: scripture in a second language and sermon captions on the Output ----
+TR_LANGS = {"yo": "Yoruba", "ha": "Hausa", "ig": "Igbo", "es": "Spanish", "fr": "French", "sw": "Swahili", "ht": "Haitian Creole",
+            "pcm": "Nigerian Pidgin", "same": "the same language (no translation)"}
+TR_CACHE = {}                               # (language, text) -> translation
+TR_STATE = {"err": "", "busy": 0}
+CAP = {"id": 0, "text": "", "t": 0.0, "lang": ""}
+
+
+def tr_cfg():
+    c = SETTINGS.get("tr") if isinstance(SETTINGS.get("tr"), dict) else {}
+    lang = c.get("lang") if c.get("lang") in TR_LANGS else ""
+    return {"lang": lang, "scr": bool(c.get("scr")) and bool(lang) and lang != "same", "cap": bool(c.get("cap")) and bool(lang)}
+
+
+def translate_text(text, lang, scripture=False):
+    """One piece of text into a language, with the AI the app is already set up to use (Claude, Gemini or Ollama)."""
+    text = (text or "").strip()
+    if not text or lang not in TR_LANGS or lang == "same":
+        return text
+    key = (lang, text)
+    if key in TR_CACHE:
+        return TR_CACHE[key]
+    if not ai_ready():
+        raise ValueError("Translation needs the AI that is set up in Settings \u2192 Sermon (a Claude or Gemini key, or Ollama).")
+    name = TR_LANGS[lang]
+    system = (f"You are a careful church interpreter. Translate the user's text into {name}. "
+              + ("It is a Bible verse: use the wording a {0} Bible would use, and keep it faithful. ".format(name) if scripture else
+                 "It is speech from a sermon: keep it natural and short, as spoken. ")
+              + "Reply with the translation only: no notes, no quotation marks, no explanation. If the text is already in " + name + ", return it unchanged.")
+    out = llm_call(system, text, 600, False, 25).strip().strip('"\u201c\u201d').strip()
+    if not out:
+        raise ValueError("The translation came back empty.")
+    if len(TR_CACHE) > 600:
+        TR_CACHE.clear()
+    TR_CACHE[key] = out
+    return out
+
+
+def tr_verses(verses):
+    """Second-language lines for the verses on the screen. Not ready yet -> nothing now; they appear a moment later by themselves."""
+    c = tr_cfg()
+    if not c["scr"] or not verses:
+        return [], ""
+    lang = c["lang"]
+    out = [TR_CACHE.get((lang, v["t"])) for v in verses]
+    if all(out):
+        return [{"c": v["c"], "n": v["n"], "t": t} for v, t in zip(verses, out)], TR_LANGS[lang] + " (translated)"
+    threading.Thread(target=_tr_scripture_job, args=([dict(v) for v in verses], lang), daemon=True).start()
+    return [], ""
+
+
+def _tr_scripture_job(verses, lang):
+    try:
+        for v in verses:
+            translate_text(v["t"], lang, True)
+        TR_STATE["err"] = ""
+    except Exception as e:                                                  # noqa: BLE001  the verse is on the screen already
+        TR_STATE["err"] = str(e)[:200]
+        bump()
+        return
+    with LOCK:
+        cur = LIVE.get("text") or []
+        if LIVE.get("mode") == "scripture" and [(x["c"], x["n"]) for x in cur] == [(x["c"], x["n"]) for x in verses] and not LIVE.get("ver2"):
+            LIVE.update(text2=[{"c": v["c"], "n": v["n"], "t": TR_CACHE[(lang, v["t"])]} for v in verses], ver2=TR_LANGS[lang] + " (translated)")
+            bump()
+
+
+def cap_push(text):
+    """A phrase from the preacher goes up as a caption, translated if a language is chosen."""
+    c = tr_cfg()
+    if not c["cap"] or not text:
+        return
+    threading.Thread(target=_cap_job, args=(text, c["lang"]), daemon=True).start()
+
+
+def _cap_job(text, lang):
+    try:
+        out = translate_text(text, lang)
+        TR_STATE["err"] = ""
+    except Exception as e:                                                  # noqa: BLE001
+        TR_STATE["err"] = str(e)[:200]
+        bump()
+        return
+    with LOCK:
+        CAP.update(id=CAP["id"] + 1, text=out, t=time.time(), lang=lang)
+        bump()
+
+
+def tr_public():
+    c = tr_cfg()
+    return {"lang": c["lang"], "scr": bool((SETTINGS.get("tr") or {}).get("scr")), "cap": bool((SETTINGS.get("tr") or {}).get("cap")),
+            "pos": (SETTINGS.get("tr") or {}).get("pos") or "bottom", "err": TR_STATE["err"], "ready": ai_ready(), "ai": SC.get("ai", "claude"), "langs": TR_LANGS}
+
+
+def api_translate(req):
+    c = dict(SETTINGS.get("tr") if isinstance(SETTINGS.get("tr"), dict) else {})
+    if "lang" in req:
+        c["lang"] = req["lang"] if req["lang"] in TR_LANGS else ""
+    for k in ("scr", "cap"):
+        if k in req:
+            c[k] = bool(req[k])
+    if req.get("pos") in ("top", "bottom"):
+        c["pos"] = req["pos"]
+    SETTINGS["tr"] = c
+    TR_STATE["err"] = ""
+    if req.get("test"):
+        try:
+            res = translate_text(str(req["test"])[:300], c.get("lang") or "", False)
+        except Exception as e:                                              # noqa: BLE001
+            return {"ok": False, "error": str(e)[:200]}
+        _write(SETTINGS_PATH, SETTINGS)
+        return {"ok": True, "text": res}
+    _write(SETTINGS_PATH, SETTINGS)
+    if LIVE.get("mode") == "scripture" and LIVE.get("book") and PASSAGE.get("verses"):
+        redraw_live()                                                       # show or take away the second language on the verse already up
+    CAP.update(text="")
+    bump()
+    return {"ok": True, "tr": tr_public()}
+
+
 # ---- scrolling text (a ticker along the top or bottom of the Output screen) -----
 TK = {"on": False, "text": "", "id": "", "n": 0}
 TK_DEF = {"items": [], "pos": "bottom", "speed": 5, "size": 100, "color": "#ffffff", "bg": "#0b0e18", "op": 90}
@@ -1118,7 +1282,66 @@ def update_check():
 def update_public():
     newer = bool(UPD["ver"]) and _vtuple(UPD["ver"]) > _vtuple(APP_VERSION)
     return {"cur": APP_VERSION, "on": SETTINGS.get("upd_check", True) is not False, "ver": UPD["ver"], "avail": newer,
-            "skipped": newer and SETTINGS.get("upd_skip") == UPD["ver"], "notes": UPD["notes"], "err": UPD["err"], "when": UPD["when"]}
+            "skipped": newer and SETTINGS.get("upd_skip") == UPD["ver"], "notes": UPD["notes"], "err": UPD["err"], "when": UPD["when"],
+            "dl": dict(UPD_DL), "oneclick": os.name == "nt" or bool(os.environ.get("SUNDAY_UPDATE_BASE")), "by": APP_PUBLISHER}
+
+
+UPD_DL = {"state": "", "pct": 0, "err": ""}                                # state: "", "downloading", "ready", "failed"
+
+
+def _update_install_worker():
+    """Download the installer, check it against the published checksum, then run it quietly. Windows only."""
+    import hashlib
+    import subprocess
+    import tempfile
+    base = f"https://github.com/{UPDATE_REPO}/releases/latest/download/"
+    dest = os.path.join(tempfile.gettempdir(), "Sunday_Control_Setup.exe")
+    try:
+        UPD_DL.update(state="downloading", pct=0, err="")
+        bump()
+        base = os.environ.get("SUNDAY_UPDATE_BASE") or base
+        hdr = {"User-Agent": "SundayControl/" + APP_VERSION}
+        with urllib.request.urlopen(urllib.request.Request(base + "SHA256SUMS.txt", headers=hdr), timeout=15) as r:
+            sums = r.read().decode("utf-8", "replace")
+        want = ""
+        for ln in sums.splitlines():
+            parts = ln.split()
+            if len(parts) >= 2 and parts[-1].lstrip("*") == "Sunday_Control_Setup.exe":
+                want = parts[0].lower()
+        if not want:
+            raise ValueError("The release has no checksum for the installer, so it was not installed.")
+        h = hashlib.sha256()
+        with urllib.request.urlopen(urllib.request.Request(base + "Sunday_Control_Setup.exe", headers=hdr), timeout=30) as r, open(dest, "wb") as f:
+            total = int(r.headers.get("Content-Length") or 0)
+            got, last = 0, 0.0
+            while True:
+                b = r.read(262144)
+                if not b:
+                    break
+                f.write(b)
+                h.update(b)
+                got += len(b)
+                if total and time.time() - last > 0.4:
+                    last = time.time()
+                    UPD_DL["pct"] = int(got * 100 / total)
+                    bump()
+        if h.hexdigest().lower() != want:
+            try:
+                os.remove(dest)
+            except OSError:
+                pass
+            raise ValueError("The downloaded file did not match its checksum, so it was thrown away.")
+        UPD_DL.update(state="ready", pct=100, err="")
+        bump()
+        if os.environ.get("SUNDAY_NO_BROWSER"):                            # tests: never start a real installer
+            return
+        flags = 0x00000008 | 0x00000200 if os.name == "nt" else 0         # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+        subprocess.Popen([dest, "/SILENT", "/CLOSEAPPLICATIONS", "/NORESTART"], creationflags=flags, close_fds=True)
+        time.sleep(2.5)                                                    # the installer closes us and starts the new version
+        os._exit(0)
+    except Exception as e:
+        UPD_DL.update(state="failed", err=str(e)[:200] or "The update could not be downloaded.")
+        bump()
 
 
 def update_loop():
@@ -1139,6 +1362,12 @@ def api_update(req):
         SETTINGS["upd_check"] = bool(req.get("on"))
         if SETTINGS["upd_check"] and not UPD["when"]:
             threading.Thread(target=update_check, daemon=True).start()
+    elif a == "install":
+        if os.name != "nt" and not os.environ.get("SUNDAY_UPDATE_BASE"):
+            raise ValueError("One-click update is for Windows. Use the download page instead.")
+        if UPD_DL["state"] != "downloading":
+            threading.Thread(target=_update_install_worker, daemon=True).start()
+        return {"ok": True}
     elif a in ("page", "download"):
         page = UPD["page"] if UPD["page"].startswith("https://github.com/" + UPDATE_REPO + "/") else f"https://github.com/{UPDATE_REPO}/releases/latest"
         url = f"https://github.com/{UPDATE_REPO}/releases/latest/download/Sunday_Control_Setup.exe" if (a == "download" and os.name == "nt") else page
@@ -1385,11 +1614,13 @@ def api_theme_delete(req):
 class Bible:
     def __init__(self, vid="", abbr="", name=""):
         self.id, self.abbr, self.name, self.books, self.count = vid, abbr, name, {}, 0
+        self.names = {}                                   # this Bible's own book names, by canonical name
+        self._fc = {}                                     # folded verse text, for searching
 
     def save(self):
         os.makedirs(BIBLES_DIR, exist_ok=True)
         with open(os.path.join(BIBLES_DIR, self.id + ".json"), "w", encoding="utf8") as f:
-            json.dump({"id": self.id, "abbr": self.abbr, "name": self.name, "books": self.books}, f, ensure_ascii=False)
+            json.dump({"id": self.id, "abbr": self.abbr, "name": self.name, "books": self.books, "names": self.names}, f, ensure_ascii=False)
 
     def load_cache(self):
         try:
@@ -1402,6 +1633,7 @@ class Bible:
 
     def set(self, name, books):
         self.name, self.books = name, books
+        self._fc = {}
         self.count = sum(len(vs) for chs in books.values() for vs in chs.values())
 
     def save_cache(self):
@@ -1473,6 +1705,19 @@ class Bible:
         return out
 
 
+def register_names(bible):
+    """Let people type a Bible's own book names (for example 'Farawa 1:1')."""
+    for canon, nm in (bible.names or {}).items():
+        k = re.sub(r"[^a-z0-9]", "", _fold(nm))
+        if k and k not in ALIASES and k not in LOCAL_BOOKS and canon in CANON:
+            LOCAL_BOOKS[k] = canon
+    resolve_book.cache_clear() if hasattr(resolve_book, "cache_clear") else None
+    try:
+        spoken_register(bible)
+    except NameError:                                              # the speech reader is defined further down; it loads the names itself
+        pass
+
+
 def clean_text(t):
     t = re.sub(r"\{[^}]*\}", "", str(t))              # {added words} style notes
     t = re.sub(r"<[^>]+>", "", t)                     # any stray markup
@@ -1480,17 +1725,47 @@ def clean_text(t):
     return re.sub(r"\s+", " ", t).strip()
 
 
+_PARSE = {}                       # while a file is being read: the book names in the order the file has them
+
+
 def _add(books, bname, c, v, t):
     book = resolve_book(bname) if not isinstance(bname, int) else (CANON[bname - 1] if 1 <= bname <= 66 else None)
     text = clean_text(t) if t is not None else ""
+    if isinstance(bname, str) and _PARSE is not None and text:
+        key = bname.strip()
+        if key not in _PARSE.setdefault("order", []):
+            _PARSE["order"].append(key)
+        if not book:                                               # a name we do not know: keep the verse for now, place it by position
+            _PARSE.setdefault("raw", {}).setdefault(key, []).append((c, v, text))
     if book and text:
         books.setdefault(book, {}).setdefault(int(c), {})[int(v)] = text
+
+
+def _place_by_order(books):
+    """Bibles in Yoruba, Hausa, Igbo and other languages name their books in that language. If the file has all 66 books in the
+    usual order, put each one where it belongs and remember its own name for typing and searching."""
+    order, raw = _PARSE.get("order") or [], _PARSE.get("raw") or {}
+    names, skipped = {}, []
+    if len(order) == 66:
+        for i, nm in enumerate(order):
+            canon = CANON[i]
+            names[canon] = nm
+            if nm in raw and canon not in books:
+                for c, v, text in raw[nm]:
+                    books.setdefault(canon, {}).setdefault(int(c), {})[int(v)] = text
+    else:
+        skipped = [n for n in raw if n in order][:8]
+        for nm in order:
+            canon = resolve_book(nm)
+            if canon:
+                names[canon] = nm
+    return names, skipped
 
 
 def _from_json(obj, books):
     def book_name(d):
         for k in ("name", "book", "book_name", "bookname", "abbrev"):
-            if isinstance(d.get(k), str) and resolve_book(d[k]):
+            if isinstance(d.get(k), str) and d[k].strip() and (resolve_book(d[k]) or k != "abbrev"):
                 return d[k]
         for k in ("book_id", "b", "id"):
             if isinstance(d.get(k), int):
@@ -1531,7 +1806,7 @@ def _from_json(obj, books):
         obj = obj["verses"]
     if isinstance(obj, dict):                                         # {"Genesis": {"1": {"1": "text"}}}
         for bn, chs in obj.items():
-            if resolve_book(bn) and isinstance(chs, (dict, list)):
+            if (resolve_book(bn) or 60 <= len(obj) <= 70) and isinstance(chs, (dict, list)):
                 chapters_of({"chapters": chs}, bn)
         return
     for d in obj if isinstance(obj, list) else []:
@@ -1587,7 +1862,7 @@ def _from_sqlite(path, books):
 
 
 def _from_text(text, books):
-    pat = re.compile(r"^\s*(?P<b>(?:[1-3]|I{1,3})?\s*[A-Za-z][A-Za-z .]+?)\s+(?P<c>\d+):(?P<v>\d+)[\s\t]+(?P<t>.+?)\s*$")
+    pat = re.compile(r"^\s*(?P<b>(?:[1-3]|I{1,3})?\s*[^\W\d_][^\W\d_ .'\u2019\-]*(?: [^\W\d_][^\W\d_.'\u2019\-]*)*\.?)\s+(?P<c>\d+):(?P<v>\d+)[\s\t]+(?P<t>.+?)\s*$")
     rows = list(csv.reader(io.StringIO(text), delimiter="\t" if text.count("\t") > text.count(",") else ","))
     head = [h.strip().lower() for h in rows[0]] if rows else []
     if rows and "text" in head and any(h in head for h in ("book", "book_id", "b")):          # CSV with a header
@@ -1607,6 +1882,7 @@ def _from_text(text, books):
 def load_bible_bytes(data, filename):
     """Read a Bible from the bytes of a JSON, CSV/TXT or SQLite file -> (books dict)."""
     books = {}
+    _PARSE.clear()
     if data[:15] == b"SQLite format 3":
         fd, tmp = tempfile.mkstemp(suffix=".db")
         os.close(fd)
@@ -1616,12 +1892,20 @@ def load_bible_bytes(data, filename):
             _from_sqlite(tmp, books)
         finally:
             os.remove(tmp)
+        _PARSE["names"], _PARSE["skipped"] = _place_by_order(books)
         return books
-    text = data.decode("utf-8-sig", errors="replace")
+    if data[:2] in (b"\xff\xfe", b"\xfe\xff"):                                # saved by Notepad as "Unicode"
+        text = data.decode("utf-16", errors="replace")
+    else:
+        try:
+            text = data.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            text = data.decode("cp1252", errors="replace")                     # an older Windows file with accents
     if text.lstrip()[:1] in "[{":
         _from_json(json.loads(text), books)
     else:
         _from_text(text, books)
+    _PARSE["names"], _PARSE["skipped"] = _place_by_order(books)
     return books
 
 
@@ -1660,6 +1944,8 @@ def load_versions():
                 b = Bible(d["id"], d["abbr"], d["name"])
                 b.set(d["name"], {bk: {int(c): {int(v): t for v, t in vs.items()} for c, vs in chs.items()}
                                   for bk, chs in d["books"].items()})
+                b.names = {k: str(v) for k, v in (d.get("names") or {}).items() if k in CANON}
+                register_names(b)
                 BIBLES[b.id] = b
             except (OSError, ValueError, KeyError):
                 pass
@@ -1813,7 +2099,7 @@ def _second(book, verses):
     """The same verses in the 'compare with' version (empty when comparing is off)."""
     cid = ACTIVE["compare"]
     if not cid or cid not in BIBLES or cid == _vid():
-        return [], ""
+        return tr_verses(verses)
     other = BIBLES[cid]
     return [{"c": x["c"], "n": x["n"], "t": _vtext(other, book, x["c"], x["n"])} for x in verses], other.abbr
 
@@ -1965,12 +2251,14 @@ def need_bible():
 
 SEARCH_STOP = {"the", "a", "an", "and", "or", "of", "to", "in", "is", "it", "that", "for", "with", "as", "be", "on", "at", "by",
                "this", "he", "his", "him", "i", "you", "my", "me", "not", "but", "are", "was", "were", "unto", "shall", "thou",
-               "thee", "thy", "ye", "they", "them", "their", "which", "who", "all", "from", "have", "had", "hath"}
+               "thee", "thy", "ye", "they", "them", "their", "which", "who", "all", "from", "have", "had", "hath",
+               "el", "la", "los", "las", "un", "una", "y", "de", "del", "que", "en", "se", "por", "con", "su", "le", "les", "des", "et", "est",
+               "du", "un", "une", "qui", "dans", "pour", "au", "aux", "na", "ya", "wa", "kwa", "ni"}
 
 
 def search_words(q, vids, limit=40):
     """Find verses containing all the important words (a word may be the start of a longer one: 'believ' finds 'believeth')."""
-    phrase = " ".join(re.findall(r"[a-z']+", q.lower()))
+    phrase = " ".join(re.findall(r"[a-z']+", _fold(q)))
     words = [w for w in phrase.split() if len(w) > 1]
     if not words:
         raise ValueError("Type a few words to search for.")
@@ -1982,7 +2270,9 @@ def search_words(q, vids, limit=40):
         for bi, book in enumerate(CANON):
             for c, vs in (bible.books.get(book) or {}).items():
                 for v, text in vs.items():
-                    low = text.lower()
+                    low = bible._fc.get((book, c, v))
+                    if low is None:
+                        low = bible._fc[(book, c, v)] = _fold(text)
                     got = [(p.search(low), w.search(low)) for p, w in pats]
                     n = sum(1 for a, _ in got if a)
                     if n < len(pats) and not (len(pats) >= 3 and n >= len(pats) - 1):
@@ -2531,6 +2821,9 @@ def api_bible_upload(name, data, abbr=""):
     vid = slug_id(abbr or label)
     b = Bible(vid, (abbr.strip() or vid)[:12], label)
     b.set(label, books)
+    b.names = dict(_PARSE.get("names") or {})
+    register_names(b)
+    skipped = list(_PARSE.get("skipped") or [])
     b.save()
     BIBLES[vid] = b
     if ACTIVE["id"] is None or ACTIVE["id"] == vid:
@@ -2538,7 +2831,8 @@ def api_bible_upload(name, data, abbr=""):
     save_choice()
     rerender()
     return {"ok": True, "verses": verses, "books": len(books), "id": vid, "abbr": b.abbr,
-            "missing": [bk for bk in CANON if bk not in books][:12]}
+            "missing": [bk for bk in CANON if bk not in books][:12], "skipped": skipped, "local": bool(b.names and any(
+                _fold(n).replace(" ", "") not in {_fold(c).replace(" ", "") for c in CANON} for n in b.names.values()))}
 
 
 def lan_ip():
@@ -2596,7 +2890,8 @@ DISPLAY_KEY = _display_key()
 def snapshot(role):
     with LOCK:
         snap = {"v": VER[0], "now": time.time(), "live": dict(LIVE), "queue": list(QUEUE),
-                "camstat": dict(CAMSTAT), "qv": QV[0], "sv": SV[0], "timer": dict(TIMER), "runsheet": dict(RUNSHEET), "settings": dict(SETTINGS), "ffok": bool(ffmpeg_path()), "update": update_public(), "lt": dict(LT), "tk": dict(TK), "smsg": dict(STAGEMSG), "hl": dict(HL), "hist": [dict(x) for x in HIST[:1]], "heard": [dict(x) for x in HEARD[:12]], "recent": list(RECENT), "pp": pp_public(), "events": list(EVENTS),
+                "camstat": dict(CAMSTAT), "qv": QV[0], "sv": SV[0], "timer": dict(TIMER), "runsheet": dict(RUNSHEET), "settings": dict(SETTINGS), "ffok": bool(ffmpeg_path()), "update": update_public(),
+                "tr": tr_public(), "cap": dict(CAP) if tr_cfg()["cap"] else None, "lt": dict(LT), "tk": dict(TK), "smsg": dict(STAGEMSG), "hl": dict(HL), "hist": [dict(x) for x in HIST[:1]], "heard": [dict(x) for x in HEARD[:12]], "recent": list(RECENT), "pp": pp_public(), "events": list(EVENTS),
                 "bible": {"loaded": BIBLE.loaded, "name": BIBLE.abbr or BIBLE.name, "verses": BIBLE.count, "books": len(BIBLE.books),
                           "active": ACTIVE["id"], "compare": ACTIVE["compare"],
                           "versions": [{"id": x.id, "abbr": x.abbr, "name": x.name, "verses": x.count, "books": len(x.books)}
@@ -3708,6 +4003,10 @@ def _add_seg(text, t, live=False):
         sbump()
     if live:
         try:
+            cap_push(text)
+        except Exception:                                                       # noqa: BLE001
+            pass
+        try:
             heard_scan(text, prev)
         except Exception:                                                       # noqa: BLE001  listening must never stop the transcript
             pass
@@ -4157,6 +4456,21 @@ for _k, _b in (("psalms", "Psalm"), ("song of songs", "Song of Solomon"), ("song
     _bb = next((x for x in _BOOKS if x[0] == _b), None)
     if _bb:
         _SPOKEN_BOOKS[_k] = (_bb[0], _bb[1])
+for _k, (_b, _r) in list(ALIASES.items()):                           # Spanish, French, Swahili and Creole names, spoken: "Juan 3:16", "Mateo cinco"
+    if len(_k) >= 5 and _k not in _SPOKEN_BOOKS and (_b, _r) in {(x[0], x[1]) for x in _BOOKS_X}:
+        _SPOKEN_BOOKS[_k] = (_b, _r)
+
+
+def spoken_register(bible):
+    """A loaded Bible's own book names can be spoken too ('Farawa 1:1'); only one-word names, so the speech reader can find them."""
+    for canon, nm in (bible.names or {}).items():
+        k = re.sub(r"[^a-z]", "", _fold(nm))
+        base = re.sub(r"^[1-3]\s*", "", canon)
+        bb = next((x for x in _BOOKS if x[0].lower() == base.lower() or (base == "Psalms" and x[0] == "Psalm")), None)
+        if bb and len(k) >= 4 and re.fullmatch(r"[a-z]+", _fold(re.sub(r"^[1-3]\s*", "", nm)).replace(" ", "")) and k not in ALIASES:
+            _SPOKEN_BOOKS.setdefault(_fold(re.sub(r"^[1-3]\s*", "", nm)).strip(), (bb[0], bb[1]))
+
+
 _AMBIG = {"Job", "Mark", "Acts", "Amos", "James", "John", "Luke", "Ruth", "Jude", "Numbers", "Judges", "Joel", "Titus", "Esther", "Daniel", "Matthew", "Kings", "Samuel", "Peter", "Timothy", "Hebrews", "Philemon"}
 _FUZZ_BOOKS = [k for k in _SPOKEN_BOOKS if " " not in k and len(k) >= 6]
 _STRONG = {"turn", "turning", "open", "opened", "flip", "look", "looking", "go", "find", "read", "reading", "bible", "scripture", "passage", "text"}
@@ -4236,7 +4550,7 @@ def _accent_fix(text):
 def spoken_refs(text):
     """Find Bible references a speaker calls out: 'John 3:16', 'John three sixteen', 'turn to Psalm 23', 'first Corinthians 13 verses 4 to 7'.
     Returns [(book, ranges, strong)]: strong=True when the verse was given or the speaker clearly said to turn to it."""
-    tk = _speech_tokens(_accent_fix(text))
+    tk = _speech_tokens(_accent_fix(_fold(text)))
     for i, t in enumerate(tk):                                       # a book name Whisper spelt a little wrong: "Roman's 8", "Philipians 4"
         if t[0] == "w" and i + 1 < len(tk) and tk[i + 1][0] == "n" and t[1] not in _SPOKEN_BOOKS:
             w = t[1].replace("'", "")
@@ -6155,7 +6469,7 @@ def api_restore_dismiss(req):
 MASTER_POST = {"/api/lookup": api_lookup, "/api/show": api_show, "/api/queue/add": api_queue_add,
                "/api/queue/edit": api_queue_edit, "/api/step": api_step, "/api/display": api_display, "/api/clear": api_clear,
                "/api/scale": api_scale, "/api/settings": api_settings, "/api/goto": api_goto, "/api/pp": api_pp, "/api/search": api_search,
-               "/api/board": api_board, "/api/bgvideo": api_bgvideo, "/api/update": api_update, "/api/layout": api_layout, "/api/screens/set": api_screens_set, "/api/screens/close": api_screens_close, "/api/screens/identify": api_screens_identify, "/api/lt/save": api_lt_save, "/api/lt/delete": api_lt_delete, "/api/lt/show": api_lt_show, "/api/lt/hide": api_lt_hide, "/api/stagemsg": api_stagemsg, "/api/hl": api_hl, "/api/prevscr": api_prevscr, "/api/lt/style": api_lt_style, "/api/heard/act": api_heard_act, "/api/heard/set": api_heard_set, "/api/heard/try": api_heard_try, "/api/heard/clear": api_heard_clear, "/api/tk/save": api_tk_save, "/api/tk/delete": api_tk_delete, "/api/tk/show": api_tk_show, "/api/tk/hide": api_tk_hide, "/api/tk/style": api_tk_style, "/api/media/convert": api_media_convert, "/api/sermon/get": api_sermon_get, "/api/sermon/settings": api_sermon_settings, "/api/sermon/find": api_sermon_find, "/api/sermon/check": api_sermon_check, "/api/sermon/mic": api_sermon_mic, "/api/sermon/clear": api_sermon_clear, "/api/sermon/dismiss": api_sermon_dismiss, "/api/sermon/send": api_sermon_send, "/api/sermon/note": api_sermon_note, "/api/quote/add": api_quote_add, "/api/quote/list": api_quote_list, "/api/quote/edit": api_quote_edit, "/api/quote/show": api_quote_show, "/api/quote/ppclear": api_quote_ppclear, "/api/cam": api_cam, "/api/cam/report": api_cam_report, "/api/song/list": api_song_list, "/api/song/save": api_song_save, "/api/song/delete": api_song_delete, "/api/song/setlist": api_song_setlist, "/api/deck/list": api_deck_list, "/api/deck/save": api_deck_save, "/api/deck/delete": api_deck_delete, "/api/deck/show": api_deck_show, "/api/media/rename": api_media_rename, "/api/media/order": api_media_order, "/api/media/delete": api_media_delete, "/api/media/show": api_media_show, "/api/media/ctl": api_media_ctl, "/api/theme/save": api_theme_save, "/api/theme/delete": api_theme_delete, "/api/plan/clear": api_plan_clear, "/api/plan/preview": api_plan_preview, "/api/plan/apply": api_plan_apply, "/api/bible/set": api_bible_set, "/api/bible/remove": api_bible_remove, "/api/extract": api_extract, "/api/runsheet": api_runsheet,
+               "/api/board": api_board, "/api/bgvideo": api_bgvideo, "/api/update": api_update, "/api/layout": api_layout, "/api/screens/set": api_screens_set, "/api/screens/close": api_screens_close, "/api/translate": api_translate, "/api/screens/identify": api_screens_identify, "/api/lt/save": api_lt_save, "/api/lt/delete": api_lt_delete, "/api/lt/show": api_lt_show, "/api/lt/hide": api_lt_hide, "/api/stagemsg": api_stagemsg, "/api/hl": api_hl, "/api/prevscr": api_prevscr, "/api/lt/style": api_lt_style, "/api/heard/act": api_heard_act, "/api/heard/set": api_heard_set, "/api/heard/try": api_heard_try, "/api/heard/clear": api_heard_clear, "/api/tk/save": api_tk_save, "/api/tk/delete": api_tk_delete, "/api/tk/show": api_tk_show, "/api/tk/hide": api_tk_hide, "/api/tk/style": api_tk_style, "/api/media/convert": api_media_convert, "/api/sermon/get": api_sermon_get, "/api/sermon/settings": api_sermon_settings, "/api/sermon/find": api_sermon_find, "/api/sermon/check": api_sermon_check, "/api/sermon/mic": api_sermon_mic, "/api/sermon/clear": api_sermon_clear, "/api/sermon/dismiss": api_sermon_dismiss, "/api/sermon/send": api_sermon_send, "/api/sermon/note": api_sermon_note, "/api/quote/add": api_quote_add, "/api/quote/list": api_quote_list, "/api/quote/edit": api_quote_edit, "/api/quote/show": api_quote_show, "/api/quote/ppclear": api_quote_ppclear, "/api/cam": api_cam, "/api/cam/report": api_cam_report, "/api/song/list": api_song_list, "/api/song/save": api_song_save, "/api/song/delete": api_song_delete, "/api/song/setlist": api_song_setlist, "/api/deck/list": api_deck_list, "/api/deck/save": api_deck_save, "/api/deck/delete": api_deck_delete, "/api/deck/show": api_deck_show, "/api/media/rename": api_media_rename, "/api/media/order": api_media_order, "/api/media/delete": api_media_delete, "/api/media/show": api_media_show, "/api/media/ctl": api_media_ctl, "/api/theme/save": api_theme_save, "/api/theme/delete": api_theme_delete, "/api/plan/clear": api_plan_clear, "/api/plan/preview": api_plan_preview, "/api/plan/apply": api_plan_apply, "/api/bible/set": api_bible_set, "/api/bible/remove": api_bible_remove, "/api/extract": api_extract, "/api/runsheet": api_runsheet,
                "/api/timer": api_timer, "/api/lan": api_lan,
                "/api/preflight": api_preflight, "/api/backup/export": api_backup_export, "/api/backup/import": api_backup_import, "/api/backup/list": api_backup_list,
                "/api/backup/restore": api_backup_restore, "/api/restore/do": api_restore_do, "/api/restore/dismiss": api_restore_dismiss}
@@ -7148,6 +7462,7 @@ body.lower.lwtop.refup #ref{margin:var(--lwe,4vmin) 5vmin 0}body.lower.lwtop.ref
 body.lower.refup #ref:empty{margin:0}body.lower.refup #box:has(+ #ref:empty){margin-bottom:var(--lwe,4vmin)}body.lower.lwtop.refup #box:has(+ #ref:empty){margin-top:var(--lwe,4vmin);margin-bottom:0}
 body.lower.lwtop{justify-content:flex-start}body.lower.lwtop #box{margin-top:var(--lwe,4vmin)}body.lower.lwtop #ref{margin-bottom:0}body.lower.lwtop #box:has(+ #ref:empty){margin-bottom:0}
 body.clear{background:transparent!important}body.clear #bgv,body.clear #dim{display:none!important}body.clear #txt,body.clear #ref{text-shadow:0 .25vmin 1.6vmin rgba(0,0,0,.85),0 0 .6vmin rgba(0,0,0,.7)}
+#cap{position:fixed;left:50%;transform:translateX(-50%);bottom:4vmin;max-width:86vw;z-index:8;display:none;text-align:center;font-weight:600;font-size:4.6vmin;line-height:1.25;color:#fff;background:rgba(0,0,0,.72);padding:1.2vmin 2.6vmin;border-radius:1.6vmin;text-shadow:0 .2vmin .6vmin rgba(0,0,0,.6)}#cap.on{display:block;animation:capin .25s ease-out}@keyframes capin{from{opacity:0;transform:translateX(-50%) translateY(1vmin)}to{opacity:1;transform:translateX(-50%)}}
 #tk{position:fixed;left:0;right:0;height:var(--tkh,7vmin);overflow:hidden;z-index:7;display:none;align-items:center;background:var(--tkb,#0b0e18);color:var(--tkc,#fff);font-weight:600;white-space:nowrap}
 #tk.on{display:flex}#tk.b{bottom:0}#tk.t{top:0}#tk span{display:inline-block;will-change:transform;font-size:calc(var(--tkh,7vmin)*.5);line-height:1}
 body.tkb,body.tkt{box-sizing:border-box}body.tkb{padding-bottom:var(--tkh)}body.tkt{padding-top:var(--tkh)}
@@ -7160,7 +7475,7 @@ body.lower:not(.lwtop) #lt.ltroot:not(.top){bottom:calc(var(--lwe,4vmin) + var(-
 body.ltonly{background:transparent!important}body.ltonly #box,body.ltonly #ref,body.ltonly #bgv,body.ltonly #dim,body.ltonly #med,body.ltonly #cam,body.ltonly #hint{display:none!important}
 #hint{position:fixed;z-index:9;left:50%;bottom:4vh;transform:translateX(-50%);background:rgba(0,0,0,.7);color:#fff;padding:8px 16px;border-radius:8px;font:16px system-ui;transition:opacity .6s}
 </style></head><body>
-<video id="bgv" muted loop autoplay playsinline></video><div id="dim"></div><div id="thB" class="thlay"></div><div id="box"><div id="txt"></div></div><div id="ref"></div><div id="thF" class="thlay"></div><div id="med"></div><video id="cam" playsinline autoplay muted></video><div id="lt" class="ltroot"></div><div id="tk"><span></span></div><div id="hint">Double-click for full screen</div>
+<video id="bgv" muted loop autoplay playsinline></video><div id="dim"></div><div id="thB" class="thlay"></div><div id="box"><div id="txt"></div></div><div id="ref"></div><div id="thF" class="thlay"></div><div id="med"></div><video id="cam" playsinline autoplay muted></video><div id="lt" class="ltroot"></div><div id="tk"><span></span></div><div id="cap"></div><div id="hint">Double-click for full screen</div>
 <script>
 __COMMON__
 const box=$('#box'),txt=$('#txt'),ref=$('#ref');let key='',TH=null,MEDKEY='',MEDEL=null;
@@ -7264,8 +7579,14 @@ function hlHtml(t,S,vi){const H=S.hl;if(!H||!H.w||!H.w.length||H.key!==hlKey(S.l
     else if(c){fl();run={c:c,h:esc(x)};}
     else{fl();out+=esc(x);}});
   fl();return out;}
+var CAPID=-1,CAPT=0;
+function capSync(S){const el=$('#cap'),c=S.cap;if(!el)return;
+  if(!c||!c.text||(S.now-c.t)>9){el.classList.remove('on');if(!c||!c.text)CAPID=-1;return;}
+  const TKO=tkOf(S),top=((S.tr||{}).pos==='top');el.style.top=top?(TKO.on&&TKO.c.pos==='top'?'calc(var(--tkh,7vmin) + 3vmin)':'4vmin'):'auto';
+  el.style.bottom=top?'auto':(TKO.on&&TKO.c.pos!=='top')?'calc(var(--tkh,7vmin) + 3vmin)':(S.live&&S.live.mode==='scripture'?'12vmin':'');
+  if(c.id!==CAPID){CAPID=c.id;el.textContent=c.text;el.classList.remove('on');void el.offsetWidth;el.classList.add('on');clearTimeout(CAPT);CAPT=setTimeout(()=>el.classList.remove('on'),9000);}}
 function render(S){
-  const L=S.live,s=S.settings;ltSync(S);tkSync(S);if(LTONLY)return;
+  const L=S.live,s=S.settings;ltSync(S);tkSync(S);capSync(S);if(LTONLY)return;
   const sk=Object.assign({},s,{media:(s.media||[]).map(m=>[m.id,m.kind,m.ext,m.size])});
   const TKO=tkOf(S),tkcls=TKO.on?(TKO.c.pos==='top'?' tkt':' tkb'):'';const k=JSON.stringify([L,sk,innerWidth,innerHeight,tkcls,TKO.h,S.hl]);if(k===key)return;key=k;camSync(L.cam);{const h=$('#pph');if(h)h.style.display='none';}
   LOWERNOW=(L.mode==='scripture'&&s.lay_scr==='lower')||(L.mode==='slide'&&!!L.slide&&!L.slide.media&&String(L.slide.deck||'').startsWith('song:')&&s.lay_sly==='lower');
@@ -7806,6 +8127,7 @@ button{font:inherit;color:inherit;cursor:pointer}
 .thprev #thIn{position:absolute;inset:0;z-index:1;display:flex;flex-direction:column;box-sizing:border-box;padding:var(--ay,0px) var(--ar,0px) var(--ab,0px) var(--ax,0px)}
 .thlay2{position:absolute;inset:0;pointer-events:none;container-type:size}
 .thcv{position:absolute;inset:0;z-index:5;touch-action:none}
+.thguide{position:absolute;pointer-events:none;background:#ff3d8b;z-index:9}.thguide.v{top:0;bottom:0;width:1px;margin-left:-.5px}.thguide.h{left:0;right:0;height:1px;margin-top:-.5px}
 .thsel{position:absolute;box-sizing:border-box;border:1.5px solid rgba(124,108,240,.9);cursor:move;touch-action:none}.thsel.on{border:2px solid #fff;box-shadow:0 0 0 1.5px #7c6cf0}
 .thsel.box{border:2px dashed #ffd54a;box-shadow:none}.thsel.box.on{box-shadow:0 0 0 1px #000}
 .thsel i{position:absolute;width:11px;height:11px;background:#fff;border:2px solid #7c6cf0;border-radius:3px;display:none}.thsel.on i{display:block}
@@ -8011,6 +8333,8 @@ dialog .two{align-items:end}
 #scrd{width:min(560px,94vw)}#scrdList{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:10px}
 .scrcard{display:flex;flex-direction:column;gap:3px;text-align:left;padding:14px;border-radius:13px;border:1px solid var(--line2);background:var(--panel2);color:var(--ink);cursor:pointer;font:inherit}.scrcard b{font-size:16px}.scrcard span{color:var(--mut);font-size:13px}.scrcard em{font-style:normal;color:var(--warn);font-size:12px}.scrcard:hover{border-color:var(--acc);background:var(--accsoft)}
 /* live output: calmer */
+.cswitch{flex:none}.cswitch button{font-size:14px;font-weight:700;padding:6px 16px}
+
 .livep,#liveSide>.panel{border-radius:var(--rad)}
 details.opts{margin-top:10px;border:1px solid var(--line);border-radius:12px;background:var(--panel2);padding:0 12px}
 details.opts>summary{list-style:none;cursor:pointer;display:flex;align-items:center;gap:10px;padding:10px 0;font-weight:600;font-size:13px}
@@ -8032,7 +8356,7 @@ details.tipsd{margin-top:8px}details.tipsd>summary{color:var(--mut);font-size:12
   <button class="btn" id="remotebtn" title="Phone remote">&#128241; Phone</button><button class="btn" id="planbtn" title="Plan a service from your Word files">&#128203; Plan</button><button class="btn" id="layReset" title="Put the Scripture panels back to their normal sizes">&#8634;</button><button class="btn" id="setbtn" title="Settings">&#9881; Settings</button><button class="btn" id="themeBtn" title="Dark / light">&#9788;</button><button class="btn" id="quit" title="Quit Sunday Control">Quit</button></div>
 </header>
 <div class="updbar hide" id="updBar"></div><div class="hearbar hide" id="hearBar"></div><div class="hearbar hide" id="rsBar"></div></div>
-<nav class="maintabs" id="mainTabs"><div class="railbrand" id="railBrand"></div><button data-v="scr" class="on">&#128214; Scripture</button><button data-v="tim">&#9201; Timer</button><button data-v="pp">&#127899; ProPresenter</button><button data-v="sld">&#127902; Slides</button><button data-v="lyr">&#127925; Lyrics</button><button data-v="cam">&#127909; Camera</button><button data-v="sm">&#127908; Sermon</button><button data-v="qt">&#128172; Quotes</button><button data-v="lt">&#127991; Lower thirds</button><button data-v="med">&#128444; Media</button></nav>
+<nav class="maintabs" id="mainTabs"><div class="railbrand" id="railBrand"></div><button data-v="scr" class="on">&#128214; Scripture</button><button data-v="tim">&#9201; Timer</button><button data-v="pp">&#127899; ProPresenter</button><button data-v="lyr">&#127925; Songs &amp; slides</button><button data-v="cam">&#127909; Camera</button><button data-v="sm">&#127908; Sermon</button><button data-v="qt">&#128172; Quotes</button><button data-v="lt">&#127991; Lower thirds</button><button data-v="med">&#128444; Media</button></nav>
 <div class="shell"><div class="views">
 <div class="view" id="v-scr"><div class="cols">
  <div class="col colL"><section class="panel" id="findPanel"><div class="ph"><h2>Find a scripture</h2></div><div class="pb">
@@ -8111,7 +8435,7 @@ details.tipsd{margin-top:8px}details.tipsd>summary{color:var(--mut);font-size:12
 
 
 
-<dialog id="setd"><h2>Settings</h2><div class="tabs2" id="setTabs" style="margin-top:0"><button data-s="gen" class="on">General</button><button data-s="scr">Screens</button><button data-s="str">Streaming</button><button data-s="bib">Bible versions</button><button data-s="thm">Screen themes</button><button data-s="lt">Lower thirds</button><button data-s="sm">Sermon</button><button data-s="chk">Pre-service check</button><button data-s="bk">Backup</button></div><div id="set-gen">
+<dialog id="setd"><h2>Settings</h2><div class="tabs2" id="setTabs" style="margin-top:0"><button data-s="gen" class="on">General</button><button data-s="scr">Screens</button><button data-s="str">Streaming</button><button data-s="bib">Bible versions</button><button data-s="thm">Screen themes</button><button data-s="lt">Lower thirds</button><button data-s="sm">Sermon</button><button data-s="tr">Translation</button><button data-s="chk">Pre-service check</button><button data-s="bk">Backup</button></div><div id="set-gen">
  <div class="row"><div style="flex:1"><label class="l">Screen theme (design your own with the Themes button)</label><select id="s-theme"><option value="dark">White on black</option><option value="navy">White on navy</option><option value="light">Dark on white</option></select></div>
  <div style="flex:1"><label class="l">Font</label><select id="s-font"><option>Segoe UI</option><option>Arial</option><option>Georgia</option><option>Times New Roman</option><option>Verdana</option><option>Calibri</option><option>Candara</option></select></div></div>
  <div class="row"><div style="flex:1"><label class="l">Text position</label><select id="s-align"><option value="center">Centred</option><option value="left">Left</option></select></div>
@@ -8120,7 +8444,7 @@ details.tipsd{margin-top:8px}details.tipsd>summary{color:var(--mut);font-size:12
  <label class="l" style="color:var(--ink)"><input type="checkbox" id="s-vnums"> Show verse numbers when several verses are on one screen</label>
  <label class="l" style="color:var(--ink)"><input type="checkbox" id="s-splash"> Show the Sunday Control logo for five seconds when the app starts</label>
  <label class="l" style="color:var(--ink)"><input type="checkbox" id="s-showver"> Show the version name with the reference when more than one version is loaded</label>
-  <div style="margin-top:14px;padding-top:10px;border-top:1px solid var(--line)"><label class="l" style="color:var(--ink);margin-top:0"><b>Updates</b></label><div class="kbd" id="updTxt"></div>
+  <div style="margin-top:14px;padding-top:10px;border-top:1px solid var(--line)"><label class="l" style="color:var(--ink);margin-top:0"><b>Updates</b></label><div class="kbd" id="updTxt"></div><div class="kbd" style="margin-top:4px">Sunday Control, made by <b>Oladapo Adeniji</b>.</div>
   <div class="row" style="margin-top:6px;align-items:center"><button class="btn sm" id="updNow">Check now</button><label class="l" style="color:var(--ink);margin:0 0 0 8px"><input type="checkbox" id="updAuto"> Tell me when a new version is out</label></div></div>
  </div><div id="set-str" class="hide">
  <h2 style="margin-top:0">Streaming</h2>
@@ -8180,6 +8504,18 @@ details.tipsd{margin-top:8px}details.tipsd>summary{color:var(--mut);font-size:12
  </div>
  <p class="kbd" id="scrWeb" style="margin-top:12px">Choosing a display works in the Sunday Control app window. In a web browser, the Output and Stage buttons open an ordinary window that you can move yourself.</p>
 </div>
+<div id="set-tr" class="hide">
+ <p class="kbd" style="margin:0 0 10px">Show the verse, or the preacher&rsquo;s words, in another language on the Output screen. It uses the AI you set up in Sermon setup (a Claude or Gemini key, or Ollama on this computer), so there is no extra key to find.</p>
+ <label class="l">Language</label><select id="trLang"><option value="">Off</option></select>
+ <label class="kbd" style="display:block;margin-top:12px"><input type="checkbox" id="trScr"> Put the verse in this language under the verse on the screen</label>
+ <label class="kbd" style="display:block;margin-top:8px"><input type="checkbox" id="trCap"> Show what the preacher says as captions on the Output (needs listening to be on)</label>
+ <label class="l" style="margin-top:8px">Captions go at the</label><select id="trPos" style="max-width:200px"><option value="bottom">Bottom</option><option value="top">Top</option></select>
+ <p class="kbd" id="trSt" style="margin-top:12px"></p>
+ <div class="row" style="margin-top:6px;align-items:center"><input type="text" id="trTest" style="flex:1;min-width:0" placeholder="Try it: type a sentence"><button class="btn sm" id="trGo">Translate</button></div>
+ <p class="kbd" id="trOut" style="margin-top:8px;font-size:15px;color:var(--ink)"></p>
+ <p class="kbd" style="margin-top:10px">This is machine translation, so please check it before you rely on it. For scripture, a Bible file in that language (Settings &rarr; Bible versions) is more accurate. If you choose &ldquo;same language&rdquo; the captions are shown without translating.</p>
+ <div class="row" style="margin-top:6px"><button class="btn sm" id="trAi">Sermon setup&hellip;</button></div>
+</div>
 <div id="set-chk" class="hide">
  <p class="kbd" style="margin:6px 0 12px">Checks that everything is ready before the service: Bible, Output screen, ProPresenter, microphone and backups.</p>
  <div class="row" style="align-items:center;gap:12px"><span class="chip" id="chipPre" style="cursor:pointer" title="Check everything before the service"><i></i><span>Pre-service check</span></span><button class="btn pri" id="chkOpen">Open the check</button></div>
@@ -8226,7 +8562,7 @@ details.tipsd{margin-top:8px}details.tipsd>summary{color:var(--mut);font-size:12
     <div class="kbd" style="margin:6px 0">Add items, then drag them on the preview. Drag the corners to resize. Each item can sit behind or in front of the words.</div>
     <div class="row" id="thTools"><button class="btn sm" data-add="shape">+ Shape</button><button class="btn sm" data-add="text">+ Text</button><button class="btn sm" data-add="pic">+ Picture</button><button class="btn sm" data-add="vid">+ Video</button><button class="btn sm" id="thAreaBtn" title="Move and resize the area where the verse and its reference appear">Verse area</button></div>
     <div id="thItems" class="plist" style="margin-top:8px;max-height:22vh;overflow:auto"></div></details></div>
-  <div class="thcC"><div class="row"><button class="btn pri" id="thUse" title="Put this theme on the Output screen">Use this theme</button><button class="btn sm" id="thCopy">Make a copy to edit</button><button class="btn sm" id="thDel">Delete</button><span id="thMsg" class="kbd"></span></div>
+  <div class="thcC"><div class="row"><button class="btn pri" id="thUse" title="Put this theme on the Output screen">Use this theme</button><button class="btn sm" id="thCopy">Make a copy to edit</button><button class="btn sm" id="thDel">Delete</button><button class="btn sm" id="thExp" title="Save this theme as a file you can share">Export</button><button class="btn sm" id="thImp" title="Add a theme from a file">Import</button><input type="file" id="thImpF" accept=".json,.sctheme,application/json" class="hide"><span id="thMsg" class="kbd"></span></div>
    <div id="thProps" class="thprops"></div><div class="thform" id="thForm"></div></div></div></div>
  <div class="row" style="margin-top:14px;justify-content:flex-end"><button class="btn pri" id="s-save">Save</button><button class="btn" id="s-close">Close</button></div></dialog>
 
@@ -8250,7 +8586,7 @@ details.tipsd{margin-top:8px}details.tipsd>summary{color:var(--mut);font-size:12
  <p class="kbd">Type that address into the phone's browser. Windows may ask you to allow network access the first time &mdash; choose Allow on Private networks.</p>
  <div class="row" style="justify-content:flex-end"><button class="btn" id="remclose">Close</button></div></dialog>
 
-<div class="view hide" id="v-sld"><div class="cols2 sldw"><div class="col"><section class="panel grow"><div class="ph"><h2>Slides</h2><div class="seg" id="sldMode"><button data-m="p" class="on">&#9654; Present</button><button data-m="e">&#9998; Edit</button></div></div><div class="pb">
+<div class="view hide" id="v-sld"><div class="cols2 sldw"><div class="col"><section class="panel grow"><div class="ph"><div class="seg cswitch"><button data-go="lyr">Songs</button><button data-go="sld" class="on">Slides</button></div><div class="seg" id="sldMode"><button data-m="p" class="on">&#9654; Present</button><button data-m="e">&#9998; Edit</button></div></div><div class="pb">
  <div class="row"><select id="sldDeck" class="sel" style="min-width:230px"></select><button class="btn sm" id="sldNew">+ New deck</button><button class="btn sm" id="sldPpt" title="Make a deck from a PowerPoint (.pptx) file. Each slide shows the way it looks in PowerPoint.">Import PowerPoint&hellip;</button><input type="file" id="sldPptFile" accept=".pptx" class="hide"><button class="btn sm" id="sldRen">Rename</button><button class="btn sm" id="sldDup">Duplicate</button><button class="btn sm" id="sldDel">Delete deck</button><span id="sldMsg" class="kbd"></span></div>
  <div class="kbd" id="sldHelp" style="margin:8px 0">Click a slide to put it on the screen. Then use <kbd>&rarr;</kbd> and <kbd>&larr;</kbd> to move through the deck.</div>
  <div class="row hide" id="sldTools"><button class="btn sm" id="sldAdd">+ Slide</button><button class="btn sm" id="sldAddPic">+ Picture slide</button><button class="btn sm" id="sldPaste">Paste text&hellip;</button></div>
@@ -8258,7 +8594,7 @@ details.tipsd{margin-top:8px}details.tipsd>summary{color:var(--mut);font-size:12
  <div id="sldBody"><div id="sldGrid" class="sldgrid"></div><div id="sldForm" class="sldform hide"></div></div>
  </div></section></div></div></div>
 <div class="view hide" id="v-lyr"><div class="cols2 lyrw">
- <div class="col"><section class="panel grow"><div class="ph"><h2>Songs</h2><button class="btn sm" id="lyNew">+ New song</button></div><div class="pb">
+ <div class="col"><section class="panel grow"><div class="ph"><div class="seg cswitch"><button data-go="lyr" class="on">Songs</button><button data-go="sld">Slides</button></div><button class="btn sm" id="lyNew">+ New song</button></div><div class="pb">
    <div class="search" style="margin-bottom:8px"><input id="lyQ" type="text" placeholder="Search titles or words&hellip;" autocomplete="off"></div>
    <div id="lyList" class="plist" style="max-height:34vh;overflow:auto"></div>
    <h2 style="margin:14px 0 6px;font-size:13px;color:var(--mut)">Set list <span class="kbd">(Next at the end of a song goes to the next one)</span></h2>
@@ -8505,7 +8841,7 @@ $('#quit').onclick=async()=>{if(confirm('Close Sunday Control? The output screen
 /* ---------- bible loading, settings, phone ---------- */
 async function sendBible(file,msg,abbr){msg.textContent='Reading '+file.name+' ...';
   const r=await fetch('/api/bible/upload?name='+encodeURIComponent(file.name)+'&abbr='+encodeURIComponent(abbr||'')+'&t='+T,{method:'POST',headers:{'X-Token':T},body:file}).then(r=>r.json());
-  msg.innerHTML=r.ok?('\u2713 Loaded '+esc(r.abbr)+': '+r.verses.toLocaleString()+' verses in '+r.books+' books.'+(r.missing.length?' Missing: '+esc(r.missing.join(', ')):'')):('<span class="msg">'+esc(r.error)+'</span>');
+  msg.innerHTML=r.ok?('\u2713 Loaded '+esc(r.abbr)+': '+r.verses.toLocaleString()+' verses in '+r.books+' books.'+(r.missing.length?' Missing: '+esc(r.missing.join(', ')):'')+(r.skipped&&r.skipped.length?' Not placed (unknown book names): '+esc(r.skipped.join(', '))+'.':'')+(r.local?' You can type its own book names too.':'')):('<span class="msg">'+esc(r.error)+'</span>');
   if(r.ok)BR.cache={};}
 $('#bibfile').onchange=e=>{const f=e.target.files[0];if(f)sendBible(f,$('#bibmsg'),$('#bibAbbr').value.trim());e.target.value='';};
 $('#bibfile2').onchange=e=>{const f=e.target.files[0];if(f)sendBible(f,$('#bibmsg2'),$('#addAbbr').value.trim());e.target.value='';};
@@ -8518,8 +8854,17 @@ $('#setbtn').onclick=()=>{const s=ST.settings;$('#s-theme').innerHTML=allThemes(
 $('#s-close').onclick=()=>$('#setd').close();
 function openSet(t){$('#setbtn').click();setTab(t);}
 $('#smOpenSet').onclick=()=>openSet('sm');$('#ltOpenSet').onclick=()=>openSet('lt');
-function setTab(t){$('#set-scr').classList.toggle('hide',t!=='scr');$('#set-chk').classList.toggle('hide',t!=='chk');if(t==='scr')scrDraw();$('#setd').classList.toggle('wide',t==='thm');$$('#setTabs button').forEach(b=>b.classList.toggle('on',b.dataset.s===t));$('#set-gen').classList.toggle('hide',t!=='gen');$('#set-str').classList.toggle('hide',t!=='str');$('#set-bib').classList.toggle('hide',t!=='bib');$('#set-thm').classList.toggle('hide',t!=='thm');$('#set-lt').classList.toggle('hide',t!=='lt');$('#set-sm').classList.toggle('hide',t!=='sm');$('#setd').style.maxWidth=t==='thm'?'1040px':'';$('#setd').style.height=t==='thm'?'min(860px,94vh)':'';if(t==='thm')thPick(ST.settings.theme);if(t==='sm')smLoad();$('#set-bk').classList.toggle('hide',t!=='bk');if(t==='bk')bkLoad();if(t==='lt')setTimeout(ltPrev,80);}
+function trDraw(){const t=(ST&&ST.tr)||{};const sel=$('#trLang');if(!sel)return;if(sel.options.length<2){Object.keys(t.langs||{}).forEach(k=>{const o=document.createElement('option');o.value=k;o.textContent=k==='same'?'Same language (captions only)':t.langs[k];sel.appendChild(o);});}
+  if(document.activeElement!==sel)sel.value=t.lang||'';$('#trPos').value=t.pos||'bottom';$('#trScr').checked=!!t.scr;$('#trCap').checked=!!t.cap;$('#trScr').disabled=!t.lang||t.lang==='same';$('#trCap').disabled=!t.lang;
+  $('#trSt').textContent=t.lang&&t.lang!=='same'&&!t.ready?'Translation needs an AI. Press "Sermon setup" below and add a Claude or Gemini key (Gemini has a free one), or set up Ollama.':(t.err?('Last problem: '+t.err):(t.lang?'Ready.':''));}
+function setTab(t){$('#set-tr').classList.toggle('hide',t!=='tr');if(t==='tr')trDraw();$('#set-scr').classList.toggle('hide',t!=='scr');$('#set-chk').classList.toggle('hide',t!=='chk');if(t==='scr')scrDraw();$('#setd').classList.toggle('wide',t==='thm');$$('#setTabs button').forEach(b=>b.classList.toggle('on',b.dataset.s===t));$('#set-gen').classList.toggle('hide',t!=='gen');$('#set-str').classList.toggle('hide',t!=='str');$('#set-bib').classList.toggle('hide',t!=='bib');$('#set-thm').classList.toggle('hide',t!=='thm');$('#set-lt').classList.toggle('hide',t!=='lt');$('#set-sm').classList.toggle('hide',t!=='sm');$('#setd').style.maxWidth=t==='thm'?'1040px':'';$('#setd').style.height=t==='thm'?'min(860px,94vh)':'';if(t==='thm')thPick(ST.settings.theme);if(t==='sm')smLoad();$('#set-bk').classList.toggle('hide',t!=='bk');if(t==='bk')bkLoad();if(t==='lt')setTimeout(ltPrev,80);}
 $$('#setTabs button').forEach(b=>b.onclick=()=>setTab(b.dataset.s));
+$('#trLang').onchange=()=>{const l=$('#trLang').value;api('/api/translate',{lang:l,scr:l&&l!=='same'?$('#trScr').checked:false,cap:!!l&&$('#trCap').checked});};
+$('#trPos').onchange=()=>api('/api/translate',{pos:$('#trPos').value});
+$('#trScr').onchange=()=>api('/api/translate',{scr:$('#trScr').checked});
+$('#trCap').onchange=()=>api('/api/translate',{cap:$('#trCap').checked});
+$('#trGo').onclick=async()=>{const q=$('#trTest').value.trim();if(!q)return;$('#trOut').textContent='Translating\u2026';const r=await api('/api/translate',{test:q});$('#trOut').textContent=r.ok?r.text:(r.error||'Could not translate.');};
+$('#trAi').onclick=()=>openSet('sm');
 $('#s-theme').onchange=()=>{$('#s-theme').dataset.t='1';};
 $('#s-save').onclick=async()=>{const th=$('#s-theme');const pl={font:$('#s-font').value,align:$('#s-align').value,maxch:+$('#s-maxch').value||520,lt_maxch:+$('#s-ltmax').value||200,vnums:$('#s-vnums').checked,show_version:$('#s-showver').checked,splash:$('#s-splash').checked};if(th.dataset.t==='1'&&th.value)pl.theme=th.value;await api('/api/settings',pl);$('#setd').close();};
 $('#remotebtn').onclick=()=>{drawLan();$('#remd').showModal();};$('#remclose').onclick=()=>$('#remd').close();
@@ -8713,8 +9058,8 @@ $$('.gut').forEach(g=>g.addEventListener('pointerdown',e=>{e.preventDefault();co
 $('#layReset').onclick=()=>{LAY={};layApply();laySave();};layApply();
 /* main tabs */
 var PPT=null;
-function mainTab(v){$$('#mainTabs>button').forEach(b=>b.classList.toggle('on',b.dataset.v===v));['scr','tim','pp','sld','lyr','cam','sm','qt','lt','med'].forEach(x=>$('#v-'+x).classList.toggle('hide',x!==v));if(v==='pp'&&!PPT)ppTab('board');if(v==='med')medRender(true);if(v==='sld')sldOpen();if(v==='lyr')lyrOpen();if(v!=='cam')camStop();if(v==='cam')camOpen();if(v==='qt')qtOpen();if(v==='sm')smOpen();try{localStorage.setItem('sc-main',v);}catch(e){}if(v==='scr'){const q=$('#q');if(q&&!$('dialog[open]'))q.focus();}}
-$$('#mainTabs>button').forEach(b=>b.onclick=()=>mainTab(b.dataset.v));
+function mainTab(v){const rv=v==='sld'?'lyr':v;$$('#mainTabs>button').forEach(b=>b.classList.toggle('on',b.dataset.v===rv));$$('.cswitch button').forEach(b=>b.classList.toggle('on',b.dataset.go===v));['scr','tim','pp','sld','lyr','cam','sm','qt','lt','med'].forEach(x=>$('#v-'+x).classList.toggle('hide',x!==v));if(v==='pp'&&!PPT)ppTab('board');if(v==='med')medRender(true);if(v==='sld')sldOpen();if(v==='lyr')lyrOpen();if(v!=='cam')camStop();if(v==='cam')camOpen();if(v==='qt')qtOpen();if(v==='sm')smOpen();try{localStorage.setItem('sc-main',v);}catch(e){}if(v==='scr'){const q=$('#q');if(q&&!$('dialog[open]'))q.focus();}}
+$$('#mainTabs>button').forEach(b=>b.onclick=()=>mainTab(b.dataset.v==='lyr'&&!$('#v-sld').classList.contains('hide')?'sld':b.dataset.v));$$('.cswitch button').forEach(b=>b.onclick=()=>mainTab(b.dataset.go));
 $('#chipTimer').onclick=()=>mainTab('tim');
 try{const m=localStorage.getItem('sc-main');if(m&&['scr','tim','pp','sld','lyr','cam','sm','qt','med'].includes(m))mainTab(m);}catch(e){}
 /* sermon */
@@ -9150,16 +9495,28 @@ function thCanvas(){const host=$(THM==='lw'?'#thCvL':'#thCv');if(!host)return;co
   host.innerHTML=h;}
 function thLive(){const g=thGeo();if(!g)return;const fr=$((THM==='lw'?'#thCvL':'#thCv')+' .thsel[data-id="'+TSELI+'"]');if(fr){fr.style.left=g.x+'%';fr.style.top=g.y+'%';fr.style.width=g.w+'%';fr.style.height=g.h+'%';if(TSELI!=='box')fr.style.transform=g.rot?'rotate('+g.rot+'deg)':'';}
   if(TSELI==='box')thPreview();else{const el=$((THM==='lw'?'#thPrevL':'#thPrev')+' .thi[data-id="'+TSELI+'"]');if(el)thGeom(el,g);}}
+/* snap guides: edges and centres stick to the screen's edges and middle and to the other items (hold Alt to move freely) */
+function thSnap(pos,size,axis,edgeOnly,out){const T=1.3,cur=thGeo(),k=axis,s2=axis==='x'?'w':'h',tg=[0,50,100];
+  thItems().forEach(i=>{if(i===cur)return;tg.push(i[k],i[k]+i[s2]/2,i[k]+i[s2]);});
+  if(THM==='full'&&TED.box&&TSELI!=='box'){const b=TED.box;tg.push(b[k],b[k]+b[s2]/2,b[k]+b[s2]);}
+  const pts=edgeOnly?[pos]:[pos,pos+size/2,pos+size];let best=null;
+  pts.forEach(p=>tg.forEach(t=>{const d=t-p;if(Math.abs(d)<T&&(best===null||Math.abs(d)<Math.abs(best.d)))best={d,t};}));
+  if(best){out.push(best.t);return best.d;}return 0;}
+function thGuides(host,gx,gy){host.querySelectorAll('.thguide').forEach(n=>n.remove());
+  gx.forEach(v=>{const d=document.createElement('div');d.className='thguide v';d.style.left=v+'%';host.appendChild(d);});
+  gy.forEach(v=>{const d=document.createElement('div');d.className='thguide h';d.style.top=v+'%';host.appendChild(d);});}
 function thCvDown(e){if(TED.builtin)return;const host=e.currentTarget,fr=e.target.closest('.thsel'),hd=e.target.dataset&&e.target.dataset.h;
   if(!fr){TSELI=null;thDesign();return;}
   const id=fr.dataset.id;if(TSELI!==id){TSELI=id;thDesign();}if(id==='box'&&!TED.box)TED.box={x:0,y:0,w:100,h:100};
   const g=thGeo();if(!g)return;const r=host.getBoundingClientRect(),sx=e.clientX,sy=e.clientY,o={x:g.x,y:g.y,w:g.w,h:g.h};e.preventDefault();
   const mv=ev=>{const dx=(ev.clientX-sx)/r.width*100,dy=(ev.clientY-sy)/r.height*100,G=thGeo();
-    if(!hd){G.x=+(o.x+dx).toFixed(1);G.y=+(o.y+dy).toFixed(1);}
+    const sn=!ev.altKey,gx=[],gy=[];
+    if(!hd){let x=o.x+dx,y=o.y+dy;if(sn){const a=thSnap(x,o.w,'x',false,gx),b=thSnap(y,o.h,'y',false,gy);x+=a;y+=b;}G.x=+x.toFixed(1);G.y=+y.toFixed(1);}
     else{let x=o.x,y=o.y,w=o.w,h=o.h;if(hd.includes('e'))w=o.w+dx;if(hd.includes('s'))h=o.h+dy;if(hd.includes('w')){x=o.x+dx;w=o.w-dx;}if(hd.includes('n')){y=o.y+dy;h=o.h-dy;}
+      if(sn){if(hd.includes('e')){w+=thSnap(x+w,0,'x',true,gx);}if(hd.includes('w')){const d=thSnap(x,0,'x',true,gx);x+=d;w-=d;}if(hd.includes('s')){h+=thSnap(y+h,0,'y',true,gy);}if(hd.includes('n')){const d=thSnap(y,0,'y',true,gy);y+=d;h-=d;}}
       if(w<2){if(hd.includes('w'))x-=2-w;w=2;}if(h<2){if(hd.includes('n'))y-=2-h;h=2;}G.x=+x.toFixed(1);G.y=+y.toFixed(1);G.w=+w.toFixed(1);G.h=+h.toFixed(1);}
-    thLive();};
-  const up=()=>{document.removeEventListener('pointermove',mv);document.removeEventListener('pointerup',up);thProps();thSave();};
+    thLive();thGuides(host,gx,gy);};
+  const up=()=>{document.removeEventListener('pointermove',mv);document.removeEventListener('pointerup',up);thGuides(host,[],[]);thProps();thSave();};
   document.addEventListener('pointermove',mv);document.addEventListener('pointerup',up);}
 $('#thCv').addEventListener('pointerdown',thCvDown);$('#thCvL').addEventListener('pointerdown',thCvDown);
 function thProps(){const box=$('#thProps'),ro=!!TED.builtin,it=TSELI==='box'?null:thSelItem();
@@ -9195,6 +9552,11 @@ document.addEventListener('keydown',e=>{if(e.key!=='Delete'||!$('#setd').open||$
 function thSave(){if(TED.builtin)return;clearTimeout(TSAVE);$('#thMsg').textContent='';TSAVE=setTimeout(async()=>{const r=await api('/api/theme/save',{theme:TED});if(r.ok){if(!TED.id||TSEL!==r.id){TED.id=r.id;TSEL=r.id;}$('#thMsg').textContent='Saved.';thList(true);}else $('#thMsg').textContent=r.error;},350);}
 
 $('#thNew').onclick=async()=>{const base=Object.assign({},TED||THEME_DEF);delete base.builtin;base.id='';base.name='My theme';const r=await api('/api/theme/save',{theme:base});if(r.ok){await new Promise(x=>setTimeout(x,400));thPick(r.id);}else alert(r.error);};
+$('#thExp').onclick=()=>{if(!TED)return;const t=JSON.parse(JSON.stringify(TED));['id','builtin'].forEach(k=>delete t[k]);const blob=new Blob([JSON.stringify({app:'Sunday Control theme',version:1,theme:t},null,1)],{type:'application/json'}),a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=(String(TED.name||'theme').replace(/[^\w\- ]+/g,'').trim()||'theme')+'.sctheme.json';document.body.appendChild(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove();},500);$('#thMsg').textContent='Saved. Pictures and videos are not inside the file.';};
+$('#thImp').onclick=()=>$('#thImpF').click();
+$('#thImpF').onchange=async e=>{const f=e.target.files[0];e.target.value='';if(!f)return;let d;try{d=JSON.parse(await f.text());}catch(x){$('#thMsg').textContent='That file is not a theme.';return;}
+  const t=d&&d.app==='Sunday Control theme'&&d.theme;if(!t||typeof t!=='object'){$('#thMsg').textContent='That file is not a Sunday Control theme.';return;}
+  t.id='';delete t.builtin;t.name=String(t.name||'Imported theme').slice(0,30);const r=await api('/api/theme/save',{theme:t});if(r.ok){await new Promise(x=>setTimeout(x,400));thPick(r.id);$('#thMsg').textContent='Imported "'+t.name+'".';}else $('#thMsg').textContent=r.error||'Could not import.';};
 $('#thCopy').onclick=async()=>{const base=Object.assign({},TED);delete base.builtin;base.id='';base.name=TED.name+' (mine)';const r=await api('/api/theme/save',{theme:base});if(r.ok){await new Promise(x=>setTimeout(x,400));thPick(r.id);}else alert(r.error);};
 $('#thUse').onclick=async()=>{if(TED.builtin||TED.id){await api('/api/settings',{theme:TSEL});const st=$('#s-theme');if(st.querySelector('option[value="'+TSEL+'"]'))st.value=TSEL;delete st.dataset.t;$('#thMsg').textContent='This theme is now on the Output screen.';}};
 $('#thDel').onclick=async()=>{if(TED.builtin||!confirm('Delete the theme "'+TED.name+'"?'))return;await api('/api/theme/delete',{id:TSEL});await new Promise(x=>setTimeout(x,400));thPick(ST.settings.theme);};
@@ -9471,7 +9833,11 @@ function drawUpd(S){
   const u=S.update;if(!u)return;const bar=$('#updBar');
   const show=u.avail&&!u.skipped&&!UPD_LATER&&u.on!==false;
   bar.classList.toggle('hide',!show);
-  if(show&&!UPD_GONE)bar.innerHTML='<span class="grow">&#127381; <b>Sunday Control '+esc(u.ver)+'</b> is ready to download. You have '+esc(u.cur)+'.</span><button class="btn sm pri" id="updDl">Download update</button><button class="btn sm" id="updNotes">What&rsquo;s new</button><button class="btn sm" id="updLater">Later</button><a class="sk" id="updSkip">Skip this version</a>';
+  const dl=u.dl||{};
+  if(show&&dl.state==='downloading'){bar.innerHTML='<span class="grow">Downloading Sunday Control '+esc(u.ver)+'\u2026 '+(dl.pct||0)+'%. The app will restart by itself when it is ready.</span>';return;}
+  if(show&&dl.state==='ready'){bar.innerHTML='<span class="grow">Installing Sunday Control '+esc(u.ver)+'. The app will close and open again in a moment.</span>';return;}
+  if(show&&dl.state==='failed'){bar.innerHTML='<span class="grow">The update did not install: '+esc(dl.err)+'</span><button class="btn sm pri" id="updDl">Download it myself</button><button class="btn sm" id="updLater">Later</button>';return;}
+  if(show&&!UPD_GONE)bar.innerHTML='<span class="grow">&#127381; <b>Sunday Control '+esc(u.ver)+'</b> is ready. You have '+esc(u.cur)+'.</span>'+(u.oneclick?'<button class="btn sm pri" id="updGo">Update now</button>':'<button class="btn sm pri" id="updDl">Download update</button>')+'<button class="btn sm" id="updNotes">What&rsquo;s new</button><button class="btn sm" id="updLater">Later</button><a class="sk" id="updSkip">Skip this version</a>';
   const t=$('#updTxt');if(t){t.textContent=u.avail?('Version '+u.ver+' is available. You have '+u.cur+'.'+(u.skipped?' (You chose to skip it.)':'')):u.err==='offline'?('You have version '+u.cur+'. Could not reach the internet to check.'):u.err?('You have version '+u.cur+'. Could not read the latest version just now.'):u.ver?('You are up to date: version '+u.cur+'.'):('You have version '+u.cur+'.');$('#updAuto').checked=u.on!==false;}
 }
 $('#follow').onclick=()=>api('/api/heard/set',{autoadv:(ST&&ST.settings&&ST.settings.autoadv==='on')?'off':'on'});
@@ -9516,7 +9882,7 @@ $$('#layAll button').forEach(b=>b.onclick=()=>api('/api/layout',{lay_scr:b.datas
   $('#tkSp').oninput=()=>{$('#tkSpV').textContent=$('#tkSp').value;tks();};$('#tkSz').oninput=()=>{$('#tkSzV').textContent=$('#tkSz').value;tks();};$('#tkOp').oninput=()=>{$('#tkOpV').textContent=$('#tkOp').value;tks();};$('#tkCol').oninput=tks;$('#tkBg').oninput=tks;
   document.querySelector('#mainTabs>[data-v="lt"]').addEventListener('click',()=>setTimeout(ltPrev,60));
 })();
-document.addEventListener('click',async e=>{const id=e.target&&e.target.id;if(id==='updDl'){const r=await api('/api/update',{action:'download'});UPD_GONE=true;$('#updBar').innerHTML='<span class="grow">Your browser is downloading the update. When it finishes, <b>close Sunday Control</b>, open the downloaded file and follow the steps. Your songs and settings are kept.</span><button class="btn sm" id="updOk">OK</button>';}
+document.addEventListener('click',async e=>{const id=e.target&&e.target.id;if(id==='updGo'){await api('/api/update',{action:'install'});}else if(id==='updDl'){const r=await api('/api/update',{action:'download'});UPD_GONE=true;$('#updBar').innerHTML='<span class="grow">Your browser is downloading the update. When it finishes, <b>close Sunday Control</b>, open the downloaded file and follow the steps. Your songs and settings are kept.</span><button class="btn sm" id="updOk">OK</button>';}
  else if(id==='updOk'){UPD_LATER=true;UPD_GONE=false;$('#updBar').classList.add('hide');}
  else if(id==='updNotes')api('/api/update',{action:'page'});
  else if(id==='updLater'){UPD_LATER=true;$('#updBar').classList.add('hide');}
@@ -9524,7 +9890,7 @@ document.addEventListener('click',async e=>{const id=e.target&&e.target.id;if(id
  else if(id==='updNow'){$('#updTxt').textContent='Checking\u2026';await api('/api/update',{action:'check'});drawUpd(ST);}
  else if(id==='updAuto'){await api('/api/update',{action:'auto',on:$('#updAuto').checked});}});
 function render(S){
-  drawUpd(S);drawHeard(S);ltRender();scrSync();drawPP(S);$$('#layScr button').forEach(b=>b.classList.toggle('on',b.dataset.v===(S.settings.lay_scr||'full')));$$('#laySly button').forEach(b=>b.classList.toggle('on',b.dataset.v===(S.settings.lay_sly||'full')));{const a=S.settings.lay_scr||'full',c=S.settings.lay_sly||'full';$$('#layAll button').forEach(b=>b.classList.toggle('on',a===c&&b.dataset.v===a));}$('#verTag').textContent=S.update?'v'+S.update.cur:'';
+  drawUpd(S);drawHeard(S);ltRender();scrSync();if(!$('#set-tr').classList.contains('hide'))trDraw();drawPP(S);$$('#layScr button').forEach(b=>b.classList.toggle('on',b.dataset.v===(S.settings.lay_scr||'full')));$$('#laySly button').forEach(b=>b.classList.toggle('on',b.dataset.v===(S.settings.lay_sly||'full')));{const a=S.settings.lay_scr||'full',c=S.settings.lay_sly||'full';$$('#layAll button').forEach(b=>b.classList.toggle('on',a===c&&b.dataset.v===a));}$('#verTag').textContent=S.update?'v'+S.update.cur:'';
   $('#tAuto').checked=S.runsheet.auto!==false;$('#tRehearse').checked=!!S.runsheet.rehearsal;$('#tStage').checked=!!S.runsheet.stage_warn;$('#chipReh').classList.toggle('hide',!S.runsheet.rehearsal);
   const L=S.live;
   const nv=(S.bible.versions||[]).length;

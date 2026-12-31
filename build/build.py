@@ -37,6 +37,19 @@ cmd = [
     "--hidden-import", "PySide6.QtWebEngineWidgets", "--hidden-import", "PySide6.QtWebEngineCore",
     "--exclude-module", "tkinter", "--exclude-module", "webview", "--exclude-module", "clr",
 ]
+if sys.platform == "win32":                  # the "Details" tab of the .exe: who made it
+    nums = (re.findall(r"\d+", version) + ["0", "0", "0", "0"])[:4]
+    vf = work / "version_info.txt"
+    vf.write_text(f"""VSVersionInfo(
+  ffi=FixedFileInfo(filevers=({",".join(nums)}), prodvers=({",".join(nums)}), mask=0x3f, flags=0x0, OS=0x40004, fileType=0x1, subtype=0x0, date=(0, 0)),
+  kids=[StringFileInfo([StringTable("040904B0", [
+    StringStruct("CompanyName", "Oladapo Adeniji"), StringStruct("FileDescription", "Sunday Control"),
+    StringStruct("FileVersion", "{version}"), StringStruct("InternalName", "Sunday_Control"),
+    StringStruct("LegalCopyright", "Copyright (C) Oladapo Adeniji"), StringStruct("OriginalFilename", "Sunday_Control.exe"),
+    StringStruct("ProductName", "Sunday Control"), StringStruct("ProductVersion", "{version}")])]),
+    VarFileInfo([VarStruct("Translation", [1033, 1200])])])
+""", encoding="utf8")
+    cmd += ["--version-file", str(vf)]
 if sys.platform == "darwin":
     cmd += ["--osx-bundle-identifier", "org.sundaycontrol.app"]
 cmd.append(str(entry))

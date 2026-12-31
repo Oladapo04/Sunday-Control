@@ -1,5 +1,110 @@
 # Changelog
 
+## 1.7.0
+- Publisher: the installer, the Windows file details and the About line now say Oladapo Adeniji.
+- One-click updates (Windows): "Update now" downloads the new version, checks it against the published checksum, installs it quietly and starts it again. If anything does not match, nothing is installed and the download page is offered instead.
+- Songs and Slides are now one rail icon, "Songs & slides", with a Songs | Slides switch at the top. Nothing was removed.
+- Theme editor: snap guides (edges and centres stick to the screen and to other items; hold Alt to move freely), and Export / Import of themes as files (pictures and videos are not inside the file).
+- Bibles in other languages: accents, dots under letters and Hausa letters are ignored when searching and typing, so "olorun" finds "Ọlọ́run". Book names in Spanish, French, Swahili and Haitian Creole are understood. A Bible file with its own book names (Yoruba, Hausa, Igbo...) is placed by order when it has all 66 books, and you can type its own book names. Plain-text and CSV files with accents, and files saved as UTF-16 or Windows ANSI, now load.
+- Scripture listening understands those book names too, spoken ("Mateo 5:3", "Farawa 1:1").
+- Live translation (Settings -> Translation): the verse in a second language under the verse, and the preacher's words as captions on the Output (top or bottom). Yoruba, Hausa, Igbo, Spanish, French, Swahili, Haitian Creole and Nigerian Pidgin, using the AI already set up in Sermon setup (Claude, Gemini or Ollama). "Same language" shows captions without translating.
+
+## 1.6.2
+- Screens like ProPresenter: pick which display the Output and the Stage screen use. Each always fills its display; a display can only serve one of them (picking it for one takes it off the other).
+- Output and Stage screen are on/off toggles in the header; Settings -> Screens has the same controls plus "Show each display's number".
+- A close button (X) appears on a full-screen window whenever the mouse moves.
+- The pre-service check moved from the header into Settings -> Pre-service check.
+- Settings: the tabs now run down the left side in one straight list.
+- Faster dialogs: removed the blur behind dialogs (slow on integrated graphics) and fixed dropdown lists that opened blank in dark mode.
+
+## 1.6.1
+- **Name bars now change with an effect.** When you show a different name bar while one is already on screen (for example Up next → Sermon, or Worship), the old text moves out and the new text moves in, instead of jumping. Choose Roll up, Slide across, Fade or Change instantly, and set the speed, in Settings → Lower thirds ("When the text changes"). It works for the saved names and for anything you type and show with "Show now".
+
+## 1.6.0
+- **A new look for the whole app.** Light by default, with dark one click away (the sun icon). Calmer colours, softer cards and a cleaner type scale on every screen and dialog.
+- **Navigation is now an icon rail on the left.** Hover an icon to see its name. The top bar holds the status chips and the actions (Output, Stage screen, Phone, Plan, Reset panels, Settings, Light/Dark, Quit), also as icons with hover names.
+- **Fewer things on screen.** Beside the live preview, four icons, each on its own: **Clear words**, **Clear background** (picture or video), **Take camera off** and **Black**. An icon fades when there is nothing for it to clear. Everything else (Show again, Previous scripture, Follow reading, queue item up/down, text size) is a row of icons under the preview. Scripture and lyrics now share **one pair of buttons, Full screen and Lower third**. Search tips and the preacher-calls settings in Sermon are folded away.
+- **The phone remote is restyled** to match: bigger touch targets, grouped controls, follows the phone's light or dark mode.
+- **Blank window recovery.** If the app's built-in web engine ever stops (the window turns blank), the page now reloads by itself and the problem is written to `error.log`. If it happens twice within a few minutes, the app switches to safe graphics on the next start (the same as starting it with `--safe-graphics`).
+
+## 1.5.9
+- **Video and pictures from the Media tab are now a background layer.** Scripture, lyrics, slides (full screen or lower third), name captions and the scrolling text appear on top of the playing video instead of replacing it.
+- A full-screen **camera** also stays behind the words now.
+- **Clear layers separately:** the **Clear** button still clears only the words (scripture, lyrics, slide), and the small arrow beside it ("Clear more" on the phone) opens a short menu: Clear words, Clear background, Clear camera, Clear all. *Black* still blacks everything. In the Media tab, "Hide" is now "Remove from screen".
+- The buttons under the live preview (Clear and its menu, Black, Show again, Previous scripture, Follow reading, queue item up/down, text size) are now small icons in a vertical column beside the preview (item up/down and text size sit in a row under it). Hover an icon to see its name.
+- Settings → Screen themes is reorganised into three columns: the theme list, a smaller preview with the add-item tools, and the settings. The window is wider on this tab and each column scrolls on its own, so nothing gets pushed off the screen.
+
+## 1.5.8
+- **Themes can now hold shapes, text, pictures and videos**, like a presentation program. Settings, Screen themes: add items, drag them on the preview, drag the corners to resize, and set colour, fade, border, roundness, see-through, turning, font and more.
+- Each item sits behind or in front of the words, and can be moved up or down in the list.
+- **Move and resize the verse area** (where the verse and its reference appear), for example words on the left and a picture on the right.
+- A separate design for the **lower third bar** (your logo, an accent shape, and so on), drawn inside the bar.
+- Works for scripture and lyrics, on the Output and in OBS. Built-in themes stay as they are; press "Make a copy to edit" first.
+
+## 1.5.7
+- **One OBS address does everything.** Settings, Streaming now shows a single address to put in OBS. It follows the app: full screen shows the theme background, a lower third shows only the bar (see-through, camera visible), names and titles appear on top, and nothing on screen (or Black) is see-through. The older words-only and lower-thirds-only addresses still work if you already use them.
+- A name caption moves clear of a scripture lower-third bar instead of covering it.
+
+## 1.5.6
+- **Lower third no longer has a full-screen background.** Only the bar is drawn; the rest of the Output is plain black (fully transparent in the OBS clear output, so a camera or video shows through). Full-screen scripture and slides keep the theme background.
+
+## 1.5.5
+- **Scripture reference in a lower third has its own settings** (Settings, lower-third section): Above or Below the text, Left, Centre or Right, and a size as a percentage of the verse text (default 60%, so it is no longer bigger than the verse). The full-screen reference is still set in the theme.
+- Themes: the full-screen reference can now also go Top left or Top right.
+
+## 1.5.4
+- **Highlight words** looks like selected text: a solid coloured band with square corners, no underline or bold. Neighbouring words of the same colour join into one band (spaces and commas included).
+- Only the exact words you tap are highlighted, not every copy of the same word.
+- Choose the colour (six ready colours, or any colour with "Other"). Words can have different colours; tap a word with another colour to change it.
+
+## 1.5.3
+- **Follow reading.** With Listen on, when the minister starts reading the verse after the one on screen, the app moves to it by itself (one verse at a time, or the next screen in several-verses view). It also catches a skipped verse. Button "Follow reading" on the Scripture tab; off by default.
+
+## 1.5.2
+- **Import PowerPoint now shows each slide exactly as PowerPoint draws it** (background photo, text boxes with their fonts, sizes and colours, pictures, logos, shapes, lines, tables, layout and master items). Nothing more, nothing less.
+- Removed "Import pictures" and "Words only". PowerPoint slides are changed in PowerPoint and imported again.
+
+## 1.5.1
+
+- **Highlight words in the verse on screen.** On the Scripture tab, open "Highlight words on the screen" and tap the words the minister is stressing: they turn gold and bold with an underline on the Output (full screen, lower third and OBS). Tap a word again to remove it, or press Clear highlights. Highlights go away by themselves when the verse changes.
+
+## 1.5.0
+
+- **PowerPoint slides come in as pictures, exactly as they look in PowerPoint.** "Import PowerPoint..." on the Slides tab asks PowerPoint on the computer to draw every slide as a picture and makes a deck of picture slides in order (needs PowerPoint installed, on Windows).
+- **Import pictures...** builds a deck from pictures you exported yourself (PowerPoint: File, Export, Change File Type, PNG, All slides). Pictures are put in slide order automatically (Slide2 before Slide10).
+- The earlier text-only import is still there as **Words only...**.
+
+## 1.4.9
+
+- **Import a PowerPoint into the Slides tab.** Press "Import PowerPoint..." and pick a .pptx file. You get a new deck with one slide per PowerPoint slide: the title becomes the heading, the rest of the words become the slide text (table rows too), and a large picture becomes the background (or a picture slide if the slide has no words). Slides with nothing in them are left out. Fonts, colours, animations and charts are not carried over; you can restyle the deck in the Edit view.
+
+## 1.4.8
+
+- **Fixed: "Make the final note" could get stuck or fail without saying why.** If the AI service answered with something unexpected, the button stayed on "Writing the note..." forever. Now it always finishes, shows the reason on the Notes tab (it only appeared on the Flagged tab before), and gives a plain note made without AI so you are never left with nothing.
+- Long sermons get up to five minutes to be written (it was 90 seconds).
+
+## 1.4.7
+
+- **"Psalm 49 and verse 20" now opens Psalm 49:20**, not Psalm 49:1. Also "Psalm 49, verse 20", "Romans 8 at verse 28" and the same said in two phrases ("Psalm 49" ... "and verse 20").
+- **Quoted verses are matched over a wider window.** With live streaming the words arrive in short phrases, so a long verse that is read out (without its reference) is now also matched against the last few phrases together, not just the latest one.
+
+## 1.4.6
+
+- **Mac and Linux builds (new).** GitHub now also builds a Mac app (`Sunday_Control_Mac.zip`, Apple Silicon) and a Linux package (`Sunday_Control_Linux.tar.gz`) next to the Windows installer. They are new and tested only by automatic checks so far. If either fails to build, the Windows release still goes out.
+- The app keeps its files in the right place on each system (Application Support on a Mac, `~/.config` on Linux), finds Chrome/Edge on a Mac, and sees Homebrew's ffmpeg.
+- The "update" button opens the release page on Mac and Linux (it downloads the installer only on Windows).
+- The download page and README have Mac and Linux steps.
+
+- **Moves around the passage by voice.** When a scripture is on screen and the minister says "next verse", "previous verse", "go back a verse", "verse 17", "verses 4 to 7" or "chapter 5 verse 3" (no book name), the app opens that verse in the same book. It follows your "scriptures I hear" setting: opens by itself on Automatic, or adds it to the "heard" list to tap on Ask. Verses that do not exist in the chapter are ignored.
+
+- **Live streaming with Deepgram.** While listening, the app now keeps one live connection to Deepgram, so words appear about a second after they are spoken (grey while Deepgram is still sure, then filed in the transcript). Scripture spoken by the minister is picked up much sooner. It reconnects by itself if the internet blips. Switch it off in Settings, Sermon, if you prefer the older piece-by-piece way.
+- **Fixed:** pressing Listen with Deepgram chosen no longer asks for the Whisper program.
+
+- **Previous scripture button.** If the wrong verse opens, press "Previous scripture" (on the Scripture tab and on the phone remote) to bring back what was on screen before. Press it again to flip back.
+
+- **Stage screen for the minister.** The old timer screen is now a full stage display: the clock, the countdown for the current item, the verse or slide on screen now (sized to fit), what is next, and a big banner for messages.
+- **Messages to the stage.** On the Timer tab, type a message or tap a quick one ("5 minutes left", "1 minute left", "Wrap up", "Slow down", "Come to the front") and it fills the stage screen until you clear it.
+
 ## 1.4.3
 
 - **Safer Sundays.**
