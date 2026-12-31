@@ -49,7 +49,7 @@ import urllib.parse
 import urllib.request
 from urllib.parse import parse_qs, quote, urlparse
 
-APP_VERSION = "1.6.1"
+APP_VERSION = "1.6.2"
 def _data_root():
     """Where the app keeps its files: %APPDATA% on Windows, Application Support on a Mac, ~/.config on Linux."""
     if os.environ.get("APPDATA"):
@@ -922,6 +922,67 @@ def api_lt_style(req):
             c["fxt"] = max(250, min(1500, int(req["fxt"])))
         _lt_store(c)
         bump()
+    return {"ok": True}
+
+
+# ---- Output and Stage on a chosen display (like ProPresenter's Screens) -----
+SCREENS = []                 # the connected displays; the app window keeps this list up to date (it stays empty in a plain browser)
+SCR_IDENT = [0.0]            # when "Identify" was last pressed
+
+
+def scr_cfg():
+    d = SETTINGS.get("scr") if isinstance(SETTINGS.get("scr"), dict) else {}
+    out = {}
+    for k in ("output", "stage"):
+        v = d.get(k) if isinstance(d.get(k), dict) else {}
+        out[k] = {"on": bool(v.get("on")), "screen": str(v.get("screen") or "")}
+    return out
+
+
+def _scr_store(c):
+    SETTINGS["scr"] = c
+    _write(SETTINGS_PATH, SETTINGS)
+
+
+def api_screens_set(req):
+    which = req.get("which")
+    if which not in ("output", "stage"):
+        raise ValueError("Unknown screen.")
+    other = "stage" if which == "output" else "output"
+    with LOCK:
+        c = scr_cfg()
+        if "screen" in req:
+            sid = str(req.get("screen") or "")
+            if sid and NATIVE["on"] and not any(x["id"] == sid for x in SCREENS):
+                raise ValueError("That display is not connected.")
+            c[which]["screen"] = sid
+            if not sid:
+                c[which]["on"] = False
+            elif c[other]["screen"] == sid:                                   # one display cannot show both: the other one steps off it
+                c[other] = {"on": False, "screen": ""}
+        if "on" in req:
+            if req["on"] and not c[which]["screen"]:
+                raise ValueError("Choose a screen first.")
+            c[which]["on"] = bool(req["on"])
+        _scr_store(c)
+        bump()
+    return {"ok": True}
+
+
+def api_screens_close(req):
+    which = req.get("which")
+    if which not in ("output", "stage"):
+        raise ValueError("Unknown screen.")
+    with LOCK:
+        c = scr_cfg()
+        c[which]["on"] = False
+        _scr_store(c)
+        bump()
+    return {"ok": True}
+
+
+def api_screens_identify(req):
+    SCR_IDENT[0] = time.time()
     return {"ok": True}
 
 
@@ -2544,6 +2605,7 @@ def snapshot(role):
             snap["restore"] = restore_public()
             snap["lan"] = {"on": LAN["on"], "url": LAN["url"], "dkey": DISPLAY_KEY}
             snap["dkey"] = DISPLAY_KEY
+            snap["screens"] = {"native": bool(NATIVE["on"]), "list": list(SCREENS)}
         return snap
 
 
@@ -6093,7 +6155,7 @@ def api_restore_dismiss(req):
 MASTER_POST = {"/api/lookup": api_lookup, "/api/show": api_show, "/api/queue/add": api_queue_add,
                "/api/queue/edit": api_queue_edit, "/api/step": api_step, "/api/display": api_display, "/api/clear": api_clear,
                "/api/scale": api_scale, "/api/settings": api_settings, "/api/goto": api_goto, "/api/pp": api_pp, "/api/search": api_search,
-               "/api/board": api_board, "/api/bgvideo": api_bgvideo, "/api/update": api_update, "/api/layout": api_layout, "/api/lt/save": api_lt_save, "/api/lt/delete": api_lt_delete, "/api/lt/show": api_lt_show, "/api/lt/hide": api_lt_hide, "/api/stagemsg": api_stagemsg, "/api/hl": api_hl, "/api/prevscr": api_prevscr, "/api/lt/style": api_lt_style, "/api/heard/act": api_heard_act, "/api/heard/set": api_heard_set, "/api/heard/try": api_heard_try, "/api/heard/clear": api_heard_clear, "/api/tk/save": api_tk_save, "/api/tk/delete": api_tk_delete, "/api/tk/show": api_tk_show, "/api/tk/hide": api_tk_hide, "/api/tk/style": api_tk_style, "/api/media/convert": api_media_convert, "/api/sermon/get": api_sermon_get, "/api/sermon/settings": api_sermon_settings, "/api/sermon/find": api_sermon_find, "/api/sermon/check": api_sermon_check, "/api/sermon/mic": api_sermon_mic, "/api/sermon/clear": api_sermon_clear, "/api/sermon/dismiss": api_sermon_dismiss, "/api/sermon/send": api_sermon_send, "/api/sermon/note": api_sermon_note, "/api/quote/add": api_quote_add, "/api/quote/list": api_quote_list, "/api/quote/edit": api_quote_edit, "/api/quote/show": api_quote_show, "/api/quote/ppclear": api_quote_ppclear, "/api/cam": api_cam, "/api/cam/report": api_cam_report, "/api/song/list": api_song_list, "/api/song/save": api_song_save, "/api/song/delete": api_song_delete, "/api/song/setlist": api_song_setlist, "/api/deck/list": api_deck_list, "/api/deck/save": api_deck_save, "/api/deck/delete": api_deck_delete, "/api/deck/show": api_deck_show, "/api/media/rename": api_media_rename, "/api/media/order": api_media_order, "/api/media/delete": api_media_delete, "/api/media/show": api_media_show, "/api/media/ctl": api_media_ctl, "/api/theme/save": api_theme_save, "/api/theme/delete": api_theme_delete, "/api/plan/clear": api_plan_clear, "/api/plan/preview": api_plan_preview, "/api/plan/apply": api_plan_apply, "/api/bible/set": api_bible_set, "/api/bible/remove": api_bible_remove, "/api/extract": api_extract, "/api/runsheet": api_runsheet,
+               "/api/board": api_board, "/api/bgvideo": api_bgvideo, "/api/update": api_update, "/api/layout": api_layout, "/api/screens/set": api_screens_set, "/api/screens/close": api_screens_close, "/api/screens/identify": api_screens_identify, "/api/lt/save": api_lt_save, "/api/lt/delete": api_lt_delete, "/api/lt/show": api_lt_show, "/api/lt/hide": api_lt_hide, "/api/stagemsg": api_stagemsg, "/api/hl": api_hl, "/api/prevscr": api_prevscr, "/api/lt/style": api_lt_style, "/api/heard/act": api_heard_act, "/api/heard/set": api_heard_set, "/api/heard/try": api_heard_try, "/api/heard/clear": api_heard_clear, "/api/tk/save": api_tk_save, "/api/tk/delete": api_tk_delete, "/api/tk/show": api_tk_show, "/api/tk/hide": api_tk_hide, "/api/tk/style": api_tk_style, "/api/media/convert": api_media_convert, "/api/sermon/get": api_sermon_get, "/api/sermon/settings": api_sermon_settings, "/api/sermon/find": api_sermon_find, "/api/sermon/check": api_sermon_check, "/api/sermon/mic": api_sermon_mic, "/api/sermon/clear": api_sermon_clear, "/api/sermon/dismiss": api_sermon_dismiss, "/api/sermon/send": api_sermon_send, "/api/sermon/note": api_sermon_note, "/api/quote/add": api_quote_add, "/api/quote/list": api_quote_list, "/api/quote/edit": api_quote_edit, "/api/quote/show": api_quote_show, "/api/quote/ppclear": api_quote_ppclear, "/api/cam": api_cam, "/api/cam/report": api_cam_report, "/api/song/list": api_song_list, "/api/song/save": api_song_save, "/api/song/delete": api_song_delete, "/api/song/setlist": api_song_setlist, "/api/deck/list": api_deck_list, "/api/deck/save": api_deck_save, "/api/deck/delete": api_deck_delete, "/api/deck/show": api_deck_show, "/api/media/rename": api_media_rename, "/api/media/order": api_media_order, "/api/media/delete": api_media_delete, "/api/media/show": api_media_show, "/api/media/ctl": api_media_ctl, "/api/theme/save": api_theme_save, "/api/theme/delete": api_theme_delete, "/api/plan/clear": api_plan_clear, "/api/plan/preview": api_plan_preview, "/api/plan/apply": api_plan_apply, "/api/bible/set": api_bible_set, "/api/bible/remove": api_bible_remove, "/api/extract": api_extract, "/api/runsheet": api_runsheet,
                "/api/timer": api_timer, "/api/lan": api_lan,
                "/api/preflight": api_preflight, "/api/backup/export": api_backup_export, "/api/backup/import": api_backup_import, "/api/backup/list": api_backup_list,
                "/api/backup/restore": api_backup_restore, "/api/restore/do": api_restore_do, "/api/restore/dismiss": api_restore_dismiss}
@@ -6480,7 +6542,7 @@ def run_qt(url):
         from PySide6.QtGui import QIcon
         from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile, QWebEngineSettings
         from PySide6.QtWebEngineWidgets import QWebEngineView
-        from PySide6.QtWidgets import QApplication, QFileDialog, QInputDialog, QMainWindow, QMessageBox
+        from PySide6.QtWidgets import QApplication, QFileDialog, QInputDialog, QLabel, QMainWindow, QMessageBox
     except Exception:                                                       # noqa: BLE001
         return False
     started = False
@@ -6608,7 +6670,7 @@ def run_qt(url):
                     app.quit()
                 ev.accept()
 
-        def make_window(target, popup=False):
+        def make_window(target, popup=False, show=True):
             w = Win(main=not popup)
             if popup:
                 with contextlib.suppress(Exception):
@@ -6663,7 +6725,8 @@ def run_qt(url):
                 win.showFullScreen() if req.toggleOn() else win.showNormal()
             page.fullScreenRequested.connect(fullscreen)
             windows.append(w)
-            w.show()
+            if show:
+                w.show()
             if target:
                 view.load(QUrl(target))
             return view
@@ -6682,6 +6745,105 @@ def run_qt(url):
         timer = QTimer()
         timer.timeout.connect(tick)
         timer.start(300)
+
+        # ---- Output and Stage full screen on the display the user picked ----
+        scr_wins, ident_t, keep = {}, [0.0], []
+        base_url = url.split("/?")[0]
+
+        def qt_screens():
+            res = []
+            prim = app.primaryScreen()
+            for i, sc in enumerate(app.screens()):
+                g, dpr = sc.geometry(), (sc.devicePixelRatio() or 1)
+                res.append({"id": sc.name() or ("screen%d" % (i + 1)), "n": i + 1, "w": int(round(g.width() * dpr)),
+                            "h": int(round(g.height() * dpr)), "main": sc == prim, "name": (sc.model() or "").strip()})
+            return res
+
+        def alive(w):
+            try:
+                return w.isVisible()
+            except RuntimeError:                                            # the window was closed and deleted
+                return False
+
+        def scr_close(which):
+            ent = scr_wins.pop(which, None)
+            if ent:
+                with contextlib.suppress(Exception):
+                    ent[0].close()
+
+        def scr_place(w, sc):
+            w.showNormal()
+            w.setScreen(sc)
+            w.move(sc.geometry().topLeft())
+            w.showFullScreen()
+
+        def scr_open(which, sc, sid):
+            view = make_window(None, popup=True, show=False)
+            w = view.window()
+            w.setWindowTitle("Sunday Control - " + ("Output" if which == "output" else "Stage screen"))
+            with contextlib.suppress(Exception):
+                w.setWindowFlag(Qt.WindowType.FramelessWindowHint, True)
+            w.setStyleSheet("QMainWindow{background:#000}")
+            scr_place(w, sc)
+            view.load(QUrl("%s/%s?t=%s&fs=%s" % (base_url, which, TOKEN, which)))
+            scr_wins[which] = [w, sid]
+
+        def scr_identify():
+            for i, sc in enumerate(app.screens()):
+                lab = QLabel(str(i + 1))
+                lab.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint | Qt.WindowType.Tool)
+                lab.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                lab.setStyleSheet("background:#5a44e3;color:#ffffff;font:700 120px 'Segoe UI';border-radius:28px")
+                g = sc.geometry()
+                lab.setGeometry(g.x() + g.width() // 2 - 130, g.y() + g.height() // 2 - 130, 260, 260)
+                lab.show()
+                keep.append(lab)
+                QTimer.singleShot(2200, lab.close)
+            QTimer.singleShot(2600, lambda: keep.clear())
+
+        booted = [False]
+
+        def scr_tick():
+            try:
+                SCREENS[:] = qt_screens()
+                qs = {(sc.name() or ("screen%d" % (i + 1))): sc for i, sc in enumerate(app.screens())}
+                with LOCK:
+                    c = scr_cfg()
+                changed = False
+                if not booted[0]:
+                    booted[0] = True
+                    if len(qs) < 2 and (c["output"]["on"] or c["stage"]["on"]):   # never cover the only screen when the app starts
+                        c["output"]["on"] = c["stage"]["on"] = False
+                        changed = True
+                for which in ("output", "stage"):
+                    want, ent = c[which], scr_wins.get(which)
+                    if ent and not alive(ent[0]):
+                        scr_wins.pop(which, None)
+                        ent = None
+                        if want["on"]:                                       # the user closed it some other way (for example Alt+F4)
+                            want["on"] = False
+                            changed = True
+                    sc = qs.get(want["screen"])
+                    if want["on"] and sc is not None:
+                        if ent is None:
+                            scr_open(which, sc, want["screen"])
+                        elif ent[1] != want["screen"]:
+                            scr_place(ent[0], sc)
+                            ent[1] = want["screen"]
+                    elif ent:
+                        scr_close(which)
+                if changed:
+                    with LOCK:
+                        _scr_store(c)
+                        bump()
+                if SCR_IDENT[0] > ident_t[0]:
+                    ident_t[0] = SCR_IDENT[0]
+                    scr_identify()
+            except Exception:                                               # noqa: BLE001
+                _log_error("Screens:\n" + traceback.format_exc())
+        scr_timer = QTimer()
+        scr_timer.timeout.connect(scr_tick)
+        scr_timer.start(700)
         started = True
         app.exec()
         return True
@@ -7004,6 +7166,13 @@ __COMMON__
 const box=$('#box'),txt=$('#txt'),ref=$('#ref');let key='',TH=null,MEDKEY='',MEDEL=null;
 const preview=location.search.includes('preview=1'),LTONLY=location.search.includes('lt=only'),OBS=location.search.includes('obs=1'),CLEAR=location.search.includes('clear=1');
 if(LTONLY)document.body.classList.add('ltonly');
+(function(){const m=/[?&]fs=(output|stage)/.exec(location.search);if(!m)return;const which=m[1];
+  const go=()=>{const st=document.createElement('style');st.textContent='#fsx{position:fixed;top:2vmin;right:2vmin;z-index:2147483000;width:6vmin;height:6vmin;min-width:40px;min-height:40px;border-radius:50%;border:0;background:rgba(20,22,30,.78);color:#fff;font:600 3vmin/1 system-ui,sans-serif;cursor:pointer;opacity:0;transition:opacity .25s;display:flex;align-items:center;justify-content:center;pointer-events:none}#fsx.show{opacity:1;pointer-events:auto}#fsx:hover{background:#e5233b}html.fsidle,html.fsidle *{cursor:none!important}';document.head.appendChild(st);
+    const b=document.createElement('button');b.id='fsx';b.title='Close this screen';b.setAttribute('aria-label','Close this screen');b.textContent='\u2715';document.body.appendChild(b);
+    let tm=0;const wake=()=>{b.classList.add('show');document.documentElement.classList.remove('fsidle');clearTimeout(tm);tm=setTimeout(()=>{b.classList.remove('show');document.documentElement.classList.add('fsidle');},2500);};
+    addEventListener('mousemove',wake);
+    b.onclick=()=>fetch('/api/screens/close?t='+T,{method:'POST',headers:{'X-Token':T,'Content-Type':'application/json'},body:JSON.stringify({which:which})}).catch(()=>{});};
+  if(document.body)go();else addEventListener('DOMContentLoaded',go);})();
 var LTK='',LTN=-1,TKK='',TKA=null;
 function tkOf(S){const t=S.tk||{},c=Object.assign({pos:'bottom',speed:5,size:100,color:'#ffffff',bg:'#0b0e18',op:90},(S.settings||{}).tk||{});return {on:!!(t.on&&t.text),c:c,t:t,h:6.8*c.size/100};}
 function tkSync(S){
@@ -7721,6 +7890,20 @@ input[type=file]{color:var(--mut);font-size:13px}input[type=file]::file-selector
 #setd[open]{display:flex;flex-direction:column;height:min(680px,92vh)}#setd.wide{width:min(1280px,96vw)!important;max-width:96vw!important;height:min(780px,94vh)!important}
 #setd>div[id^="set-"]{flex:1 1 auto;min-height:0;overflow:auto;padding-right:6px}
 #setd>.row:last-child{flex:none;padding-top:12px;border-top:1px solid var(--line);margin-top:10px!important}
+/* settings: tabs down the side, one straight list */
+#setd{width:min(1020px,96vw)!important;max-width:96vw!important}
+#setd[open]{display:grid!important;grid-template-columns:196px minmax(0,1fr);grid-template-rows:auto minmax(0,1fr) auto;column-gap:18px}
+#setd.wide{width:min(1440px,98vw)!important;max-width:98vw!important}
+#setd>h2{grid-column:1/-1;grid-row:1}
+#setd>#setTabs{grid-column:1;grid-row:2;display:flex;flex-direction:column;flex-wrap:nowrap;align-self:start;max-height:100%;overflow:auto;margin:0!important;padding:6px;gap:2px;width:auto}
+#setd>#setTabs button{text-align:left;white-space:nowrap;padding:9px 12px;font-size:13.5px;border-radius:8px}
+#setd>div[id^="set-"]{grid-column:2;grid-row:2}
+#setd>.row:last-child{grid-column:1/-1;grid-row:3}
+@media(max-width:760px){#setd[open]{grid-template-columns:1fr}#setd>#setTabs{grid-column:1;flex-direction:row;overflow-x:auto;max-width:100%}#setd>div[id^="set-"]{grid-column:1;grid-row:3}#setd[open]{grid-template-rows:auto auto minmax(0,1fr) auto}#setd>.row:last-child{grid-row:4}}
+/* dropdown lists: readable in both themes, no blur behind dialogs (slow on integrated graphics) */
+html{color-scheme:light}html:not(.light){color-scheme:dark}
+select option,select optgroup{background:var(--panel);color:var(--ink)}
+dialog::backdrop{backdrop-filter:none!important;-webkit-backdrop-filter:none!important}
 /* panels */
 .panel{border-radius:12px;background:var(--panel);border:1px solid var(--line)}
 .ph{padding:14px 16px 0}.ph h2{font-size:13.5px;letter-spacing:0;text-transform:none;color:var(--ink);font-weight:650}
@@ -7821,6 +8004,12 @@ dialog .two{align-items:end}
 #thList .pi.cur,#thList .cur{background:var(--accsoft)!important}
 .livep .row.lay2{flex-direction:column;align-items:flex-start;gap:5px}.livep .row.lay2>.kbd:first-child{flex:none}
 .btn.icbtn.off{opacity:.38}
+#openout.scron,#openstage.scron{background:var(--accsoft)!important;border-color:var(--acc)!important;color:var(--acc)!important}
+.top .acts #openout,.top .acts #openstage{width:auto;padding:0 12px 0 10px;gap:7px;background:transparent;color:var(--mut);border:1px solid var(--line);font-weight:600;font-size:13px}
+.top .acts #openout span,.top .acts #openstage span{display:inline}.top .acts #openout:hover,.top .acts #openstage:hover{background:var(--panel);color:var(--ink);border-color:var(--line2)}
+.scrrow{display:flex;align-items:center;gap:12px;margin:8px 0}.scrrow b{width:110px}.scrrow .sel{flex:1}.scrrow input[type=checkbox]{width:20px;height:20px;accent-color:var(--acc)}
+#scrd{width:min(560px,94vw)}#scrdList{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:10px}
+.scrcard{display:flex;flex-direction:column;gap:3px;text-align:left;padding:14px;border-radius:13px;border:1px solid var(--line2);background:var(--panel2);color:var(--ink);cursor:pointer;font:inherit}.scrcard b{font-size:16px}.scrcard span{color:var(--mut);font-size:13px}.scrcard em{font-style:normal;color:var(--warn);font-size:12px}.scrcard:hover{border-color:var(--acc);background:var(--accsoft)}
 /* live output: calmer */
 .livep,#liveSide>.panel{border-radius:var(--rad)}
 details.opts{margin-top:10px;border:1px solid var(--line);border-radius:12px;background:var(--panel2);padding:0 12px}
@@ -7839,7 +8028,7 @@ details.tipsd{margin-top:8px}details.tipsd>summary{color:var(--mut);font-size:12
 <div class="topwrap"><header class="top">
  <div class="brand"><span class="logo"><svg viewBox="0 0 1024 1024" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><defs><linearGradient id="lgt" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#34277a"/><stop offset="1" stop-color="#0f0d24"/></linearGradient><linearGradient id="lgs" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffdc7a"/><stop offset="1" stop-color="#ff7a3a"/></linearGradient></defs><rect width="1024" height="1024" rx="230" fill="url(#lgt)"/><path d="M252 620a260 260 0 0 1 520 0z" fill="url(#lgs)"/><rect x="170" y="670" width="684" height="44" rx="22" fill="#f2eeff"/><rect x="668" y="634" width="80" height="116" rx="26" fill="#fff"/><rect x="700" y="660" width="16" height="64" rx="8" fill="#7c5cff"/></svg></span>Sunday Control <small id="verTag" style="font-weight:400;opacity:.55;font-size:11px;margin-left:4px"></small></div>
  <div class="chips"><span class="chip warn" id="chipOut"><i></i><span>Output screen not open</span></span>
-  <span class="chip" id="chipBible"><i></i><span>No Bible loaded</span></span><span class="chip warn" id="chipPP" style="cursor:pointer" title="ProPresenter connection"><i></i><span>ProPresenter: not set up</span></span><span class="chip" id="chipPre" style="cursor:pointer" title="Check everything before the service"><i></i><span>Pre-service check</span></span><span class="chip t" id="chipClock"></span><span class="chip t hide" id="chipTimer"></span><span class="chip hide" id="chipAir" style="background:rgba(255,59,78,.18);border-color:var(--live);color:var(--ink)"><i style="background:var(--live)"></i><span>ON AIR</span></span><span class="chip warn hide" id="chipReh"><i></i><span>REHEARSAL &mdash; nothing is sent</span></span><div class="acts"><button class="btn" id="openout" title="Open the Output screen for the projector">&#9635; Output</button><button class="btn" id="openstage" title="A screen for the minister: clock, timer, the verse on screen, what is next and your messages">&#9201; Stage screen</button>
+  <span class="chip" id="chipBible"><i></i><span>No Bible loaded</span></span><span class="chip warn" id="chipPP" style="cursor:pointer" title="ProPresenter connection"><i></i><span>ProPresenter: not set up</span></span><span class="chip t" id="chipClock"></span><span class="chip t hide" id="chipTimer"></span><span class="chip hide" id="chipAir" style="background:rgba(255,59,78,.18);border-color:var(--live);color:var(--ink)"><i style="background:var(--live)"></i><span>ON AIR</span></span><span class="chip warn hide" id="chipReh"><i></i><span>REHEARSAL &mdash; nothing is sent</span></span><div class="acts"><button class="btn" id="openout" title="Open the Output screen for the projector">&#9635; Output</button><button class="btn" id="openstage" title="A screen for the minister: clock, timer, the verse on screen, what is next and your messages">&#9201; Stage screen</button>
   <button class="btn" id="remotebtn" title="Phone remote">&#128241; Phone</button><button class="btn" id="planbtn" title="Plan a service from your Word files">&#128203; Plan</button><button class="btn" id="layReset" title="Put the Scripture panels back to their normal sizes">&#8634;</button><button class="btn" id="setbtn" title="Settings">&#9881; Settings</button><button class="btn" id="themeBtn" title="Dark / light">&#9788;</button><button class="btn" id="quit" title="Quit Sunday Control">Quit</button></div>
 </header>
 <div class="updbar hide" id="updBar"></div><div class="hearbar hide" id="hearBar"></div><div class="hearbar hide" id="rsBar"></div></div>
@@ -7922,7 +8111,7 @@ details.tipsd{margin-top:8px}details.tipsd>summary{color:var(--mut);font-size:12
 
 
 
-<dialog id="setd"><h2>Settings</h2><div class="tabs2" id="setTabs" style="margin-top:0"><button data-s="gen" class="on">General</button><button data-s="str">Streaming</button><button data-s="bib">Bible versions</button><button data-s="thm">Screen themes</button><button data-s="lt">Lower thirds</button><button data-s="sm">Sermon</button><button data-s="bk">Backup</button></div><div id="set-gen">
+<dialog id="setd"><h2>Settings</h2><div class="tabs2" id="setTabs" style="margin-top:0"><button data-s="gen" class="on">General</button><button data-s="scr">Screens</button><button data-s="str">Streaming</button><button data-s="bib">Bible versions</button><button data-s="thm">Screen themes</button><button data-s="lt">Lower thirds</button><button data-s="sm">Sermon</button><button data-s="chk">Pre-service check</button><button data-s="bk">Backup</button></div><div id="set-gen">
  <div class="row"><div style="flex:1"><label class="l">Screen theme (design your own with the Themes button)</label><select id="s-theme"><option value="dark">White on black</option><option value="navy">White on navy</option><option value="light">Dark on white</option></select></div>
  <div style="flex:1"><label class="l">Font</label><select id="s-font"><option>Segoe UI</option><option>Arial</option><option>Georgia</option><option>Times New Roman</option><option>Verdana</option><option>Calibri</option><option>Candara</option></select></div></div>
  <div class="row"><div style="flex:1"><label class="l">Text position</label><select id="s-align"><option value="center">Centred</option><option value="left">Left</option></select></div>
@@ -7982,7 +8171,20 @@ details.tipsd{margin-top:8px}details.tipsd>summary{color:var(--mut);font-size:12
       <div><label class="l">Ollama address</label><input type="text" id="sfOU" class="lyrform-in" style="width:100%" placeholder="http://127.0.0.1:11434"></div></div>
      <p class="kbd" id="pvHelp"></p>
      <div id="smCheckOut" class="kbd"></div>
-    </div></div></div><div id="set-lt" class="hide">
+    </div></div></div><div id="set-scr" class="hide">
+ <p class="kbd" style="margin:6px 0 12px">Send the <b>Output</b> (the projector) and the <b>Stage screen</b> (the confidence monitor) to the display you choose. They always fill that display. Move the mouse over one and a &#10005; button appears to close it. A display can only be used by one of them: picking it for one takes it off the other.</p>
+ <div id="scrNative">
+  <div class="scrrow"><input type="checkbox" id="scrOnO" aria-label="Output on"><b>Output</b><select id="scrSelO" class="sel"></select></div>
+  <div class="scrrow"><input type="checkbox" id="scrOnS" aria-label="Stage screen on"><b>Stage screen</b><select id="scrSelS" class="sel"></select></div>
+  <div class="row" style="margin-top:14px"><button class="btn" id="scrIdent">Show each display&rsquo;s number</button></div>
+ </div>
+ <p class="kbd" id="scrWeb" style="margin-top:12px">Choosing a display works in the Sunday Control app window. In a web browser, the Output and Stage buttons open an ordinary window that you can move yourself.</p>
+</div>
+<div id="set-chk" class="hide">
+ <p class="kbd" style="margin:6px 0 12px">Checks that everything is ready before the service: Bible, Output screen, ProPresenter, microphone and backups.</p>
+ <div class="row" style="align-items:center;gap:12px"><span class="chip" id="chipPre" style="cursor:pointer" title="Check everything before the service"><i></i><span>Pre-service check</span></span><button class="btn pri" id="chkOpen">Open the check</button></div>
+</div>
+<div id="set-lt" class="hide">
  <p class="kbd" style="margin:6px 0">How name bars, the scripture and lyrics bar and the scrolling text look. The preview is on the Lower thirds tab.</p>
    <div class="two"><div><label class="l">Style</label><select id="ltStyle" class="sel"><option value="bar">Dark bar with a colour edge</option><option value="box">Solid colour box</option><option value="clean">Plain text with an underline</option></select></div>
    <div><label class="l">Colour</label><input type="color" id="ltAcc" style="width:100%;height:36px;border-radius:9px;border:1px solid var(--line);background:var(--panel2)"></div></div>
@@ -8035,6 +8237,8 @@ details.tipsd{margin-top:8px}details.tipsd>summary{color:var(--mut);font-size:12
  <textarea id="rspaste" rows="4"></textarea><div class="row" style="margin-top:6px"><button class="btn sm" id="rsimport">Read the pasted lines</button></div>
  <div class="row" style="margin-top:14px;justify-content:flex-end"><button class="btn pri" id="rssave">Save</button><button class="btn" id="rsclose">Close</button></div></dialog>
 
+<dialog id="scrd"><h2 id="scrdT">Choose a screen</h2><p class="kbd">It will fill the whole display. Press &#10005; (it appears when you move the mouse) to close it.</p><div id="scrdList"></div>
+ <div class="row" style="margin-top:14px;justify-content:flex-end"><button class="btn" id="scrdId">Show each display&rsquo;s number</button><button class="btn" id="scrdX">Cancel</button></div></dialog>
 <dialog id="pfd"><h2>Pre-service check</h2><p class="kbd" id="pfSum">Checking&hellip;</p><div id="pfList"></div>
  <div class="row" style="margin-top:14px;justify-content:flex-end"><button class="btn" id="pfGuide">Setup guide</button><button class="btn pri" id="pfRun">Check again</button><button class="btn" id="pfClose">Close</button></div></dialog>
 <dialog id="fsd"><h2>Let&rsquo;s get ready for Sunday</h2><p class="kbd">Five quick things. Each shows a tick when it is done.</p><div id="fsList"></div>
@@ -8265,11 +8469,37 @@ addEventListener('keydown',e=>{
 });
 document.addEventListener('click',e=>{const b=e.target.closest&&e.target.closest('button');if(b&&!b.closest('dialog'))b.blur();},true);
 const openWin=(p,n,title,w,h)=>{if(window.pywebview&&pywebview.api&&pywebview.api.open_window)pywebview.api.open_window(p,title,w,h);else window.open(p,n,'width='+w+',height='+h);};
-$('#openout').onclick=()=>openWin('/output?t='+T,'sunday_output','Sunday Control - Output',1100,640);
+const SCRN={output:['#openout','Output','/output','sunday_output',1100],stage:['#openstage','Stage screen','/stage','sunday_stage',1000]};
+function scrInfo(){const sc=(ST&&ST.screens)||{};return {native:!!sc.native&&(sc.list||[]).length>0,list:sc.list||[],cfg:Object.assign({output:{},stage:{}},(ST&&ST.settings&&ST.settings.scr)||{})};}
+const scrNm=(l,id)=>{const d=l.find(x=>x.id===id);return d?'Display '+d.n:'';};
+function scrSync(){const I=scrInfo();for(const k in SCRN){const b=$(SCRN[k][0]);if(!b)continue;const c=I.cfg[k]||{},ok=I.list.some(x=>x.id===c.screen),on=I.native&&c.on&&ok,nm=SCRN[k][1];b.classList.toggle('scron',!!on);
+    b.dataset.tip=!I.native?'Open the '+nm+' in a window':on?nm+' is on '+scrNm(I.list,c.screen)+'. Click to turn it off':ok?'Turn the '+nm+' on ('+scrNm(I.list,c.screen)+')':'Choose a screen for the '+nm;}
+  scrDraw();}
+function scrDraw(){const I=scrInfo(),d=$('#setd');if(!$('#scrNative'))return;$('#scrNative').style.display=I.native?'':'none';$('#scrWeb').style.display=I.native?'none':'';if(!I.native)return;
+  const ae=document.activeElement&&document.activeElement.id;
+  [['O','output'],['S','stage']].forEach(([x,k])=>{const c=I.cfg[k]||{},sel=$('#scrSel'+x),cb=$('#scrOn'+x);
+    const key=JSON.stringify(I.list.map(l=>l.id));if(sel.dataset.k!==key){sel.dataset.k=key;sel.innerHTML='<option value="">Choose a screen\u2026</option>'+I.list.map(l=>'<option value="'+esc(l.id)+'">Display '+l.n+' ('+l.w+' \u00d7 '+l.h+')'+(l.main?' \u00b7 main':'')+'</option>').join('');}
+    if(ae!==sel.id)sel.value=I.list.some(l=>l.id===c.screen)?c.screen:'';if(ae!==cb.id)cb.checked=!!c.on&&I.list.some(l=>l.id===c.screen);});}
+function scrPick(which){const I=scrInfo(),o=which==='output'?'stage':'output',oc=I.cfg[o]||{};
+  $('#scrdT').textContent='Choose a screen for the '+SCRN[which][1];
+  $('#scrdList').innerHTML=I.list.map(d=>'<button class="scrcard" data-id="'+esc(d.id)+'"><b>Display '+d.n+'</b><span>'+d.w+' \u00d7 '+d.h+(d.main?' \u00b7 main display':'')+'</span>'+(oc.screen===d.id?'<em>Used by the '+SCRN[o][1]+'. It will move off.</em>':'')+'</button>').join('')||'<p class="kbd">No displays found.</p>';
+  $('#scrd').dataset.w=which;$('#scrd').showModal();}
+function scrToggle(which){const I=scrInfo();
+  if(!I.native){const r=SCRN[which];openWin(r[2]+'?t='+T,r[3],'Sunday Control - '+r[1],r[4],640);return;}
+  const c=I.cfg[which]||{};
+  if(c.on){api('/api/screens/set',{which:which,on:false});return;}
+  if(c.screen&&I.list.some(x=>x.id===c.screen)){api('/api/screens/set',{which:which,on:true});return;}
+  scrPick(which);}
+$('#openout').onclick=()=>scrToggle('output');
+$('#scrdList').onclick=async e=>{const b=e.target.closest('.scrcard');if(!b)return;const r=await api('/api/screens/set',{which:$('#scrd').dataset.w,screen:b.dataset.id,on:true});if(r&&r.ok===false)alert(r.error);$('#scrd').close();};
+$('#scrdX').onclick=()=>$('#scrd').close();$('#scrdId').onclick=$('#scrIdent').onclick=()=>api('/api/screens/identify',{});
+[['O','output'],['S','stage']].forEach(([x,k])=>{$('#scrSel'+x).onchange=async()=>{const r=await api('/api/screens/set',{which:k,screen:$('#scrSel'+x).value});if(r&&r.ok===false)alert(r.error);};
+  $('#scrOn'+x).onchange=async()=>{const cb=$('#scrOn'+x);if(cb.checked&&!((scrInfo().cfg[k]||{}).screen)){cb.checked=false;$('#setd').close();scrPick(k);return;}const r=await api('/api/screens/set',{which:k,on:cb.checked});if(r&&r.ok===false){alert(r.error);cb.checked=false;}};});
+$('#chkOpen').onclick=()=>{$('#pfd').showModal();pfRun();};
 (function(){const inp=$('#smsgIn');const send=t=>{api('/api/stagemsg',{text:t});};
   $('#smsgSend').onclick=()=>{send(inp.value);inp.value='';};inp.addEventListener('keydown',e=>{if(e.key==='Enter'){send(inp.value);inp.value='';}});
   $('#smsgClr').onclick=()=>send('');document.querySelectorAll('.smq').forEach(b=>b.onclick=()=>send(b.textContent));})();
-$('#openstage').onclick=()=>openWin('/stage?t='+T,'sunday_stage','Sunday Control - Stage screen',1000,640);
+$('#openstage').onclick=()=>scrToggle('stage');
 $('#pvf').src='/output?preview=1&t='+T;
 $('#quit').onclick=async()=>{if(confirm('Close Sunday Control? The output screen will go blank.')){await fetch('/api/quit?t='+T,{method:'POST',headers:{'X-Token':T}}).catch(()=>{});document.body.innerHTML='<p style="padding:40px;font-size:18px">Closed. You can close this tab.</p>';}};
 /* ---------- bible loading, settings, phone ---------- */
@@ -8288,7 +8518,7 @@ $('#setbtn').onclick=()=>{const s=ST.settings;$('#s-theme').innerHTML=allThemes(
 $('#s-close').onclick=()=>$('#setd').close();
 function openSet(t){$('#setbtn').click();setTab(t);}
 $('#smOpenSet').onclick=()=>openSet('sm');$('#ltOpenSet').onclick=()=>openSet('lt');
-function setTab(t){$('#setd').classList.toggle('wide',t==='thm');$$('#setTabs button').forEach(b=>b.classList.toggle('on',b.dataset.s===t));$('#set-gen').classList.toggle('hide',t!=='gen');$('#set-str').classList.toggle('hide',t!=='str');$('#set-bib').classList.toggle('hide',t!=='bib');$('#set-thm').classList.toggle('hide',t!=='thm');$('#set-lt').classList.toggle('hide',t!=='lt');$('#set-sm').classList.toggle('hide',t!=='sm');$('#setd').style.maxWidth=t==='thm'?'1040px':'';$('#setd').style.height=t==='thm'?'min(860px,94vh)':'';if(t==='thm')thPick(ST.settings.theme);if(t==='sm')smLoad();$('#set-bk').classList.toggle('hide',t!=='bk');if(t==='bk')bkLoad();if(t==='lt')setTimeout(ltPrev,80);}
+function setTab(t){$('#set-scr').classList.toggle('hide',t!=='scr');$('#set-chk').classList.toggle('hide',t!=='chk');if(t==='scr')scrDraw();$('#setd').classList.toggle('wide',t==='thm');$$('#setTabs button').forEach(b=>b.classList.toggle('on',b.dataset.s===t));$('#set-gen').classList.toggle('hide',t!=='gen');$('#set-str').classList.toggle('hide',t!=='str');$('#set-bib').classList.toggle('hide',t!=='bib');$('#set-thm').classList.toggle('hide',t!=='thm');$('#set-lt').classList.toggle('hide',t!=='lt');$('#set-sm').classList.toggle('hide',t!=='sm');$('#setd').style.maxWidth=t==='thm'?'1040px':'';$('#setd').style.height=t==='thm'?'min(860px,94vh)':'';if(t==='thm')thPick(ST.settings.theme);if(t==='sm')smLoad();$('#set-bk').classList.toggle('hide',t!=='bk');if(t==='bk')bkLoad();if(t==='lt')setTimeout(ltPrev,80);}
 $$('#setTabs button').forEach(b=>b.onclick=()=>setTab(b.dataset.s));
 $('#s-theme').onchange=()=>{$('#s-theme').dataset.t='1';};
 $('#s-save').onclick=async()=>{const th=$('#s-theme');const pl={font:$('#s-font').value,align:$('#s-align').value,maxch:+$('#s-maxch').value||520,lt_maxch:+$('#s-ltmax').value||200,vnums:$('#s-vnums').checked,show_version:$('#s-showver').checked,splash:$('#s-splash').checked};if(th.dataset.t==='1'&&th.value)pl.theme=th.value;await api('/api/settings',pl);$('#setd').close();};
@@ -9294,7 +9524,7 @@ document.addEventListener('click',async e=>{const id=e.target&&e.target.id;if(id
  else if(id==='updNow'){$('#updTxt').textContent='Checking\u2026';await api('/api/update',{action:'check'});drawUpd(ST);}
  else if(id==='updAuto'){await api('/api/update',{action:'auto',on:$('#updAuto').checked});}});
 function render(S){
-  drawUpd(S);drawHeard(S);ltRender();drawPP(S);$$('#layScr button').forEach(b=>b.classList.toggle('on',b.dataset.v===(S.settings.lay_scr||'full')));$$('#laySly button').forEach(b=>b.classList.toggle('on',b.dataset.v===(S.settings.lay_sly||'full')));{const a=S.settings.lay_scr||'full',c=S.settings.lay_sly||'full';$$('#layAll button').forEach(b=>b.classList.toggle('on',a===c&&b.dataset.v===a));}$('#verTag').textContent=S.update?'v'+S.update.cur:'';
+  drawUpd(S);drawHeard(S);ltRender();scrSync();drawPP(S);$$('#layScr button').forEach(b=>b.classList.toggle('on',b.dataset.v===(S.settings.lay_scr||'full')));$$('#laySly button').forEach(b=>b.classList.toggle('on',b.dataset.v===(S.settings.lay_sly||'full')));{const a=S.settings.lay_scr||'full',c=S.settings.lay_sly||'full';$$('#layAll button').forEach(b=>b.classList.toggle('on',a===c&&b.dataset.v===a));}$('#verTag').textContent=S.update?'v'+S.update.cur:'';
   $('#tAuto').checked=S.runsheet.auto!==false;$('#tRehearse').checked=!!S.runsheet.rehearsal;$('#tStage').checked=!!S.runsheet.stage_warn;$('#chipReh').classList.toggle('hide',!S.runsheet.rehearsal);
   const L=S.live;
   const nv=(S.bible.versions||[]).length;
